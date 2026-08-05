@@ -8,6 +8,7 @@ import os
 import re
 import json
 import uuid
+import secrets
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -17,7 +18,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Load .env in local dev; Render uses its own env panel
 
 # ── FastAPI & Security ─────────────────────────────────────
-from fastapi import FastAPI, HTTPException, Request, Depends, Query
+from fastapi import FastAPI, HTTPException, Request, Depends, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -54,6 +55,10 @@ DATABASE_URL: str = raw_db_url
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
 RATE_LIMIT: str = os.getenv("RATE_LIMIT", "15")  # requests per minute per IP
+
+# API key protecting the admin/reports endpoint. When unset, the endpoint is
+# disabled rather than exposing every stored report to anonymous callers.
+REPORTS_API_KEY: str = os.getenv("REPORTS_API_KEY", "").strip()
 
 _raw_origins = os.getenv(
     "ALLOWED_ORIGINS",
@@ -162,8 +167,25 @@ app = FastAPI(
     version="1.0.0",
     docs_url=None,
     redoc_url=None,
+    openapi_url=None,  # Do not expose the API schema publicly
     lifespan=lifespan,
 )
+
+
+def require_reports_key(authorization: str = Header(default="")) -> None:
+    """Guards the reports endpoint with a bearer token.
+
+    Returns 503 when no key is configured so the endpoint cannot leak stored
+    reports by default, and 401 when the supplied token does not match.
+    """
+    if not REPORTS_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Reports endpoint is not configured. Set REPORTS_API_KEY to enable it.",
+        )
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(token, REPORTS_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -374,6 +396,7 @@ async def health_check():
 async def get_recent_reports(
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
+    _: None = Depends(require_reports_key),
 ):
     """Returns recently generated investment thesis reports."""
     try:
