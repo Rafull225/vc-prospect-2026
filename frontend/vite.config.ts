@@ -1,3 +1,4 @@
+/// <reference types="vitest" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -18,6 +19,15 @@ export default defineConfig({
           icons: ['lucide-react'],
         },
       },
+    },
+  },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: './src/test/setup.ts',
+    exclude: ['**/node_modules/**', '**/e2e/**'],   // Don't run Playwright files with Vitest
+    coverage: {
+      reporter: ['text', 'json', 'html'],
     },
   },
 })
