@@ -1,0 +1,96 @@
+/* VC-PROSPECT 2026 — Global Styles */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Custom CSS Variables ──────────────────────────────── */
+:root {
+  --sidebar-width: 320px;
+  --header-height: 60px;
+  --glow-indigo: 0 0 40px -5px rgba(99, 102, 241, 0.4);
+  --glow-emerald: 0 0 30px -5px rgba(52, 211, 153, 0.3);
+}
+
+/* ── Scrollbar styling ─────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #0f172a; }
+::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+/* ── Glassmorphism Card ────────────────────────────────── */
+@layer components {
+  .glass-card {
+    @apply bg-slate-900/60 backdrop-blur-md border border-slate-700/50 rounded-xl;
+  }
+
+  .glass-card-hover {
+    @apply glass-card transition-all duration-300 hover:border-brand-500/40 hover:bg-slate-800/60;
+  }
+  .glass-card-hover:hover {
+    box-shadow: var(--glow-indigo);
+  }
+
+  /* Skeleton shimmer animation */
+  .skeleton {
+    background: linear-gradient(
+      90deg,
+      #1e293b 25%,
+      #334155 50%,
+      #1e293b 75%
+    );
+    background-size: 400px 100%;
+    animation: shimmer 1.8s linear infinite;
+  }
+
+  /* Gradient text */
+  .gradient-text {
+    @apply bg-gradient-to-r from-brand-400 via-purple-400 to-accent-400 bg-clip-text text-transparent;
+  }
+
+  /* Verdict badge variants */
+  .verdict-strong-buy { @apply bg-emerald-500/20 text-emerald-400 border border-emerald-500/30; }
+  .verdict-buy        { @apply bg-green-500/20  text-green-400  border border-green-500/30;  }
+  .verdict-hold       { @apply bg-yellow-500/20 text-yellow-400 border border-yellow-500/30; }
+  .verdict-pass       { @apply bg-red-500/20    text-red-400    border border-red-500/30;    }
+
+  /* Sidebar nav item */
+  .nav-item {
+    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+           text-slate-400 hover:text-slate-100 hover:bg-slate-800/80
+           transition-all duration-200 cursor-default select-none;
+  }
+  .nav-item-active {
+    @apply nav-item bg-brand-500/15 text-brand-300 border border-brand-500/20;
+  }
+
+  /* Input focus ring */
+  .input-field {
+    @apply w-full bg-slate-800/70 border border-slate-700/60 rounded-lg px-4 py-3
+           text-slate-100 placeholder-slate-500 text-sm
+           focus:outline-none focus:ring-2 focus:ring-brand-500/50 focus:border-brand-500/50
+           transition-all duration-200 resize-none;
+  }
+
+  /* CTA Button */
+  .btn-primary {
+    @apply relative flex items-center justify-center gap-2.5 w-full py-3.5 px-6 rounded-xl
+           font-semibold text-sm text-white
+           bg-gradient-to-r from-brand-600 to-purple-600
+           hover:from-brand-500 hover:to-purple-500
+           focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2 focus:ring-offset-slate-950
+           disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none
+           transition-all duration-200 shadow-lg shadow-brand-900/30
+           active:scale-[0.98];
+  }
+}
+
+/* ── Glow effects ─────────────────────────────────────── */
+.glow-indigo { box-shadow: var(--glow-indigo); }
+.glow-emerald { box-shadow: var(--glow-emerald); }
+
+/* ── Section divider gradient ─────────────────────────── */
+.section-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #334155, transparent);
+}
