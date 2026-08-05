@@ -14,6 +14,8 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      - key: REPORTS_API_KEY
+        sync: false
       - key: ALLOWED_ORIGINS
         value: https://vc-prospect-2026.vercel.app,http://localhost:5173
       - key: DATABASE_URL
