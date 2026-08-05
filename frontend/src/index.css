@@ -100,11 +100,26 @@
   #sidebar, header, .no-print, button {
     display: none !important;
   }
+  /* The app lives in a fixed-height scroll container; without releasing it the
+     printer only sees the first viewport and the report is cut off. */
+  html, body, #root, #root > * {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+  }
   main {
     margin-left: 0 !important;
     padding: 0 !important;
     background: white !important;
     color: black !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .glass-card, section, article {
+    break-inside: avoid;
   }
   .glass-card {
     background: white !important;

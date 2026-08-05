@@ -16,13 +16,13 @@ test.describe('App Loading', () => {
 
   test('shows the Generate Thesis button', async ({ page }) => {
     await page.goto('/')
-    const btn = page.getByRole('button', { name: /generate thesis/i })
+    const btn = page.getByRole('button', { name: /generate investment thesis/i })
     await expect(btn).toBeVisible()
   })
 
   test('Generate button is disabled when fields are empty', async ({ page }) => {
     await page.goto('/')
-    const btn = page.getByRole('button', { name: /generate thesis/i })
+    const btn = page.getByRole('button', { name: /generate investment thesis/i })
     await expect(btn).toBeDisabled()
   })
 })
@@ -32,7 +32,7 @@ test.describe('Form Validation', () => {
     await page.goto('/')
     const textareas = page.locator('textarea')
     await textareas.first().fill('AI SaaS')
-    const btn = page.getByRole('button', { name: /generate thesis/i })
+    const btn = page.getByRole('button', { name: /generate investment thesis/i })
     await expect(btn).toBeDisabled()
   })
 
@@ -41,7 +41,7 @@ test.describe('Form Validation', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('AI SaaS')
     await textareas.last().fill('Machine Learning, Python')
-    const btn = page.getByRole('button', { name: /generate thesis/i })
+    const btn = page.getByRole('button', { name: /generate investment thesis/i })
     await expect(btn).toBeEnabled()
   })
 })
@@ -61,7 +61,7 @@ test.describe('API Error Handling', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('AI SaaS')
     await textareas.last().fill('Machine Learning, Python')
-    await page.getByRole('button', { name: /generate thesis/i }).click()
+    await page.getByRole('button', { name: /generate investment thesis/i }).click()
 
     // Should show error alert
     const alert = page.getByRole('alert')
@@ -82,7 +82,7 @@ test.describe('API Error Handling', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('Fintech')
     await textareas.last().fill('Finance, React')
-    await page.getByRole('button', { name: /generate thesis/i }).click()
+    await page.getByRole('button', { name: /generate investment thesis/i }).click()
 
     const alert = page.getByRole('alert')
     await expect(alert).toBeVisible({ timeout: 10_000 })
@@ -90,7 +90,7 @@ test.describe('API Error Handling', () => {
 
   test('shows timeout error when request takes too long', async ({ page }) => {
     // Simulate a request that never responds
-    await page.route('**/api/generate-thesis', route =>
+    await page.route('**/api/generate-thesis', () =>
       new Promise(() => {}) // Never resolves — will hit AbortSignal.timeout
     )
 
@@ -98,10 +98,11 @@ test.describe('API Error Handling', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('HealthTech')
     await textareas.last().fill('Medicine, Engineering')
-    await page.getByRole('button', { name: /generate thesis/i }).click()
+    await page.getByRole('button', { name: /generate investment thesis/i }).click()
 
     // Loading spinner should appear
-    await expect(page.getByText(/analyzing/i)).toBeVisible({ timeout: 5_000 })
+    // Matched exactly: the button label also reads "Analyzing…" while loading.
+    await expect(page.getByText('Analyzing with Gemini AI')).toBeVisible({ timeout: 5_000 })
   })
 })
 
@@ -167,11 +168,12 @@ test.describe('Successful Report Generation (mocked)', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('AI SaaS')
     await textareas.last().fill('Python, ML')
-    await page.getByRole('button', { name: /generate thesis/i }).click()
+    await page.getByRole('button', { name: /generate investment thesis/i }).click()
 
     // Report should appear
-    await expect(page.getByText('STRONG BUY')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByText('AI SaaS')).toBeVisible()
+    // The verdict is rendered both in the header badge and in the recommendation card.
+    await expect(page.getByText('STRONG BUY').first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('AI SaaS').first()).toBeVisible()
     await expect(page.getByText(/Test summary for AI SaaS/)).toBeVisible()
   })
 
@@ -188,7 +190,7 @@ test.describe('Successful Report Generation (mocked)', () => {
     const textareas = page.locator('textarea')
     await textareas.first().fill('AI SaaS')
     await textareas.last().fill('Python, ML')
-    await page.getByRole('button', { name: /generate thesis/i }).click()
+    await page.getByRole('button', { name: /generate investment thesis/i }).click()
 
     // Should show TAM and other KPI values
     await expect(page.getByText('$150B')).toBeVisible({ timeout: 15_000 })

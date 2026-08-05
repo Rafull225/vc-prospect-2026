@@ -34,6 +34,13 @@ def add_report(db, niche="n", skills="s", report=None, created_at=None):
     return record
 
 
+def break_db(monkeypatch, db_session):
+    def boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db_session, "execute", boom)
+
+
 class TestHealthCheck:
     def test_reports_service_status(self, client):
         body = client.get("/health").json()
@@ -42,6 +49,79 @@ class TestHealthCheck:
 
     def test_reports_gemini_configuration(self, client, monkeypatch):
         assert client.get("/health").json()["gemini_configured"] is False
+
+    def test_stays_healthy_when_database_is_down(self, client, db_session, monkeypatch):
+        break_db(monkeypatch, db_session)
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["status"] == "degraded"
+        assert response.json()["db_reachable"] is False
+
+
+class TestReadinessCheck:
+    def test_ready_when_database_is_reachable(self, client):
+        response = client.get("/ready")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ready", "db_reachable": True}
+
+    def test_not_ready_when_database_is_down(self, client, db_session, monkeypatch):
+        break_db(monkeypatch, db_session)
+        response = client.get("/ready")
+        assert response.status_code == 503
+        assert response.json()["db_reachable"] is False
+
+
+class TestReportsAuthentication:
+    def test_rejects_request_without_credentials(self, anonymous_client):
+        response = anonymous_client.get("/api/reports")
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Invalid or missing API key."
+
+    @pytest.mark.parametrize(
+        "header",
+        ["", "test-reports-key", "Basic test-reports-key", "Bearer wrong-key", "Bearer "],
+    )
+    def test_rejects_malformed_or_wrong_credentials(self, anonymous_client, header):
+        response = anonymous_client.get("/api/reports", headers={"Authorization": header})
+        assert response.status_code == 401
+
+    def test_non_ascii_key_is_rejected_not_crashed(self, anonymous_client, monkeypatch):
+        """compare_digest raises TypeError on non-ASCII str; compare bytes instead."""
+        monkeypatch.setattr(main, "REPORTS_API_KEY", "clé-secrète")
+        response = anonymous_client.get(
+            "/api/reports", headers={"Authorization": "Bearer wrong-key"}
+        )
+        assert response.status_code == 401
+
+    def test_non_ascii_key_matches_itself(self, monkeypatch):
+        monkeypatch.setattr(main, "REPORTS_API_KEY", "clé-secrète")
+        assert main.require_reports_key("Bearer clé-secrète") is None
+        with pytest.raises(main.HTTPException):
+            main.require_reports_key("Bearer clé-fausse")
+
+    def test_disabled_when_no_key_is_configured(self, anonymous_client, monkeypatch):
+        monkeypatch.setattr(main, "REPORTS_API_KEY", "")
+        response = anonymous_client.get(
+            "/api/reports", headers={"Authorization": "Bearer test-reports-key"}
+        )
+        assert response.status_code == 503
+
+
+class TestUnhandledErrors:
+    def test_returns_json_with_cors_headers(self, client, monkeypatch):
+        """A 500 must stay readable in the browser, which needs the CORS header."""
+        def boom(*args, **kwargs):
+            raise RuntimeError("kaboom")
+
+        monkeypatch.setattr(main, "get_mock_thesis", boom)
+        response = client.post(
+            "/api/generate-thesis",
+            json={"niche": "fintech", "skills": "ops"},
+            headers={"Origin": "http://localhost:5173"},
+        )
+        assert response.status_code == 500
+        assert response.json()["detail"].startswith("Internal server error")
+        assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
 
 
 class TestGetRecentReports:
@@ -118,6 +198,22 @@ class TestGenerateThesisMockMode:
     def test_rejects_invalid_input(self, client):
         response = client.post("/api/generate-thesis", json={"niche": "", "skills": "ops"})
         assert response.status_code == 422
+
+    def test_validation_detail_is_a_readable_string(self, client):
+        response = client.post("/api/generate-thesis", json={"niche": "a;b", "skills": "ops"})
+        detail = response.json()["detail"]
+        assert isinstance(detail, str)
+        assert "niche" in detail and "invalid characters" in detail
+
+    @pytest.mark.parametrize(
+        "niche",
+        ["AI/ML tools for B2B + SaaS", "ML: python, c++", "fintech — payments"],
+    )
+    def test_accepts_common_technical_punctuation(self, client, niche):
+        response = client.post(
+            "/api/generate-thesis", json={"niche": niche, "skills": "ops"}
+        )
+        assert response.status_code == 200
 
     def test_flags_response_as_unpersisted_when_persistence_fails(
         self, client, db_session, monkeypatch

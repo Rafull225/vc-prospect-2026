@@ -22,3 +22,9 @@ dist/
 # ─── Logs ─────────────────────────────────────────────────
 *.log
 npm-debug.log*
+
+# ─── Test artifacts ───────────────────────────────────────
+.coverage
+dev.db
+playwright-report/
+test-results/

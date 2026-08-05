@@ -22,7 +22,7 @@ import clsx from 'clsx'
 
 import type { ApiResponse, TabType } from './types'
 import { isApiResponse } from './types'
-import { API_BASE_URL, apiUrl, checkHealth } from './lib/api'
+import { API_BASE_URL, apiUrl, checkHealth, errorMessage } from './lib/api'
 import { formatDate, formatMillions, formatUSD } from './lib/format'
 import { readJSON, writeJSON } from './lib/storage'
 import { GRID_PROPS, X_AXIS_PROPS, Y_AXIS_PROPS } from './lib/chartTheme'
@@ -872,14 +872,9 @@ export default function App() {
       if (!response.ok) {
         const body = await response.json().catch((err: unknown) => {
           console.error(`Could not parse error body for HTTP ${response.status}`, err)
-          return {}
+          return null
         })
-        const detail = (body as { detail?: unknown }).detail
-        throw new Error(
-          typeof detail === 'string'
-            ? detail
-            : `Server error (${response.status} ${response.statusText || 'error'})`
-        )
+        throw new Error(errorMessage(body, response.status))
       }
 
       let payload: unknown
