@@ -19,6 +19,7 @@ load_dotenv()  # Load .env in local dev; Render uses its own env panel
 
 # ── FastAPI & Security ─────────────────────────────────────
 from fastapi import FastAPI, HTTPException, Request, Depends, Query, Header
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -194,21 +195,47 @@ def require_reports_key(authorization: str = Header(default="")) -> None:
             detail="Reports endpoint is not configured. Set REPORTS_API_KEY to enable it.",
         )
     scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not secrets.compare_digest(token, REPORTS_API_KEY):
+    # Compare bytes: compare_digest rejects str containing non-ASCII characters.
+    if scheme.lower() != "bearer" or not secrets.compare_digest(
+        token.encode("utf-8"), REPORTS_API_KEY.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
-@app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Flattens FastAPI's list-shaped validation detail into a readable sentence.
+
+    Clients render ``detail`` directly, so a list leaks as ``[object Object]``
+    instead of telling the user which field is wrong.
+    """
+    messages = []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error["loc"] if part not in ("body", "query"))
+        message = error["msg"].removeprefix("Value error, ")
+        messages.append(f"{field}: {message}" if field else message)
+    return JSONResponse(status_code=422, content={"detail": " ".join(messages)})
+
+
+# Registered before CORSMiddleware so it sits *inside* it: FastAPI's
+# ``exception_handler(Exception)`` runs in ServerErrorMiddleware, above CORS, so
+# its response reaches the browser without CORS headers and the message is lost.
+@app.middleware("http")
+async def catch_unhandled_errors(request: Request, call_next):
     """Logs unexpected failures with a traceback instead of losing them."""
-    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "Internal server error. Please retry in a moment."},
-    )
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error. Please retry in a moment."},
+        )
 
 
 # CORS — supports wildcards or whitelisted origins
@@ -224,7 +251,10 @@ app.add_middleware(
 # ─────────────────────────────────────────────────────────────
 # Input Validation — Pydantic
 # ─────────────────────────────────────────────────────────────
-_SAFE_PATTERN = re.compile(r"^[\w\s,.\-áéíóúÁÉÍÓÚüÜñÑ%&()@#!?'\"]+$")
+# Allows the punctuation that shows up in ordinary answers — "AI/ML", "c++",
+# "B2B & B2C", "fintech — payments" — while still rejecting shell/markup
+# metacharacters such as < > ; $ \ ` | {}.
+_SAFE_PATTERN = re.compile(r"^[\w\s,.:/+*áéíóúÁÉÍÓÚüÜñÑ%&()@#!?'\"\-–—]+$")
 _MAX_FIELD_LEN = 500
 
 
@@ -494,23 +524,41 @@ def extract_gemini_text(response) -> str:
 # ─────────────────────────────────────────────────────────────
 # Endpoints
 # ─────────────────────────────────────────────────────────────
-@app.get("/health", include_in_schema=False)
-async def health_check(db: Session = Depends(get_db)):
+def _db_reachable(db: Session) -> bool:
     try:
         db.execute(text("SELECT 1"))
-        db_reachable = True
+        return True
     except Exception:
-        logger.exception("Health check: database is unreachable")
-        db_reachable = False
+        logger.exception("Database is unreachable")
+        return False
 
-    payload = {
-        "status": "ok" if db_reachable else "degraded",
+
+@app.get("/health", include_in_schema=False)
+async def health_check(db: Session = Depends(get_db)):
+    """Liveness probe: always 200 while the process can serve requests.
+
+    A database outage is reported through ``db_reachable`` rather than a 503, so
+    the platform health check does not restart a process that still answers in
+    mock mode. Use ``/ready`` for readiness.
+    """
+    reachable = _db_reachable(db)
+    return {
+        "status": "ok" if reachable else "degraded",
         "service": "vc-prospect-2026",
         "gemini_configured": bool(GEMINI_API_KEY),
         "db_type": "sqlite" if IS_SQLITE else "postgresql",
-        "db_reachable": db_reachable,
+        "db_reachable": reachable,
     }
-    return JSONResponse(content=payload, status_code=200 if db_reachable else 503)
+
+
+@app.get("/ready", include_in_schema=False)
+async def readiness_check(db: Session = Depends(get_db)):
+    """Readiness probe: 503 while the database is unreachable."""
+    reachable = _db_reachable(db)
+    return JSONResponse(
+        content={"status": "ready" if reachable else "not-ready", "db_reachable": reachable},
+        status_code=200 if reachable else 503,
+    )
 
 
 @app.get("/api/reports", summary="Get recent investment thesis reports")

@@ -38,12 +38,18 @@ def db_session():
 
 
 @pytest.fixture
-def client(db_session):
+def anonymous_client(db_session):
+    """Client without credentials, for exercising the reports auth gate."""
     def override_get_db():
         yield db_session
 
     main.app.dependency_overrides[main.get_db] = override_get_db
-    headers = {"Authorization": f"Bearer {os.environ['REPORTS_API_KEY']}"}
-    with TestClient(main.app, headers=headers) as test_client:
+    with TestClient(main.app) as test_client:
         yield test_client
     main.app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(anonymous_client):
+    anonymous_client.headers["Authorization"] = f"Bearer {os.environ['REPORTS_API_KEY']}"
+    return anonymous_client
