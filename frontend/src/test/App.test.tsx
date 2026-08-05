@@ -97,4 +97,55 @@ describe('App — Unit Tests', () => {
       expect(screen.getByText('Test summary for legal automation.')).toBeInTheDocument()
     })
   })
+
+  it('surfaces an error when the server returns an incomplete report', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByText('🤖 AI Legal LatAm'))
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'partial-1',
+          niche: 'AI Legal',
+          skills: 'Attorney',
+          created_at: new Date().toISOString(),
+          report: { executive_summary: 'Only a summary' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /generate investment thesis/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/incomplete report/i)).toBeInTheDocument()
+    })
+  })
+
+  it('surfaces the server detail message on an error response', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByText('🤖 AI Legal LatAm'))
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Gemini API quota exceeded.' }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /generate investment thesis/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Gemini API quota exceeded.')).toBeInTheDocument()
+    })
+  })
+
+  it('discards malformed saved reports instead of crashing', () => {
+    localStorage.setItem('vc_saved_reports', JSON.stringify([{ id: 'broken', report: {} }]))
+
+    render(<App />)
+    fireEvent.click(screen.getByText('My Reports'))
+
+    expect(screen.getByText('No saved reports yet')).toBeInTheDocument()
+  })
 })

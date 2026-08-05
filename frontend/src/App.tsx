@@ -91,6 +91,40 @@ interface ApiResponse {
   skills: string
   report: ThesisReport
   created_at: string
+  persisted?: boolean
+  warning?: string | null
+}
+
+// ── Response Validation ────────────────────────────────────
+// The report is rendered field-by-field, so a payload with a missing section
+// would throw during render and blank the whole app. Validate up front and
+// report the problem instead.
+const REPORT_SECTIONS: (keyof ThesisReport)[] = [
+  'executive_summary', 'market_analysis', 'competitive_landscape', 'founder_edge',
+  'go_to_market', 'financial_projections', 'investment_recommendation', 'market_metrics_chart',
+]
+
+const isApiResponse = (value: unknown): value is ApiResponse => {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.id !== 'string' || typeof v.niche !== 'string' || typeof v.skills !== 'string') return false
+  if (typeof v.created_at !== 'string') return false
+  const report = v.report
+  if (typeof report !== 'object' || report === null) return false
+  const r = report as Record<string, unknown>
+  if (!REPORT_SECTIONS.every(section => r[section] !== undefined && r[section] !== null)) return false
+  const market = r.market_analysis as Record<string, unknown>
+  const fin = r.financial_projections as Record<string, unknown>
+  const comp = r.competitive_landscape as Record<string, unknown>
+  const edge = r.founder_edge as Record<string, unknown>
+  const gtm = r.go_to_market as Record<string, unknown>
+  return (
+    Array.isArray(market.key_drivers) && Array.isArray(market.risk_factors) &&
+    Array.isArray(comp.incumbents) && Array.isArray(edge.unfair_advantages) &&
+    Array.isArray(gtm.customer_segments) && Array.isArray(r.market_metrics_chart) &&
+    typeof fin.unit_economics === 'object' && fin.unit_economics !== null &&
+    typeof (fin.unit_economics as Record<string, unknown>).ltv_to_cac_ratio === 'number'
+  )
 }
 
 type TabType = 'dashboard' | 'my-reports' | 'settings' | 'help'
@@ -205,8 +239,9 @@ const CustomTooltip = ({ active, payload, label }: {
 // ── Export Bar Component ──────────────────────────────────
 const ExportBar = ({ data }: { data: ApiResponse }) => {
   const [copied, setCopied] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
 
-  const handleCopyMarkdown = () => {
+  const handleCopyMarkdown = async () => {
     const r = data.report
     const md = `
 # INVESTMENT THESIS: ${data.niche}
@@ -228,19 +263,33 @@ ${r.executive_summary}
 - Rationale: ${r.investment_recommendation.rationale}
 `.trim()
 
-    navigator.clipboard.writeText(md)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2500)
+    try {
+      await navigator.clipboard.writeText(md)
+      setExportError(null)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch (err) {
+      console.error('Clipboard write failed', err)
+      setExportError('Could not copy to clipboard — your browser blocked clipboard access.')
+    }
   }
 
   const handleDownloadJSON = () => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `vc-thesis-${data.id.slice(0, 8)}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    let url: string | null = null
+    try {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `vc-thesis-${data.id.slice(0, 8)}.json`
+      a.click()
+      setExportError(null)
+    } catch (err) {
+      console.error('JSON export failed', err)
+      setExportError('Could not export the report as JSON.')
+    } finally {
+      if (url) URL.revokeObjectURL(url)
+    }
   }
 
   return (
@@ -248,6 +297,12 @@ ${r.executive_summary}
       <div className="flex items-center gap-2 text-xs text-slate-400">
         <Layers className="w-4 h-4 text-brand-400" />
         <span>Export Actions</span>
+        {exportError && (
+          <span role="alert" className="flex items-center gap-1.5 text-red-400">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            {exportError}
+          </span>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <button
@@ -289,6 +344,13 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
   return (
     <div className="animate-fade-in space-y-6 pb-12">
       <ExportBar data={data} />
+
+      {data.persisted === false && (
+        <div role="alert" className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs text-amber-300">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{data.warning ?? 'This report was not saved on the server.'}</span>
+        </div>
+      )}
 
       {/* ── Header ── */}
       <div className="glass-card p-6 glow-indigo">
@@ -611,11 +673,35 @@ const SettingsTab = ({
   mockMode, onToggleMock, apiUrl,
 }: { mockMode: boolean; onToggleMock: (v: boolean) => void; apiUrl: string }) => {
   const [healthStatus, setHealthStatus] = useState<'checking' | 'ok' | 'error'>('checking')
+  const [healthDetail, setHealthDetail] = useState<string | null>(null)
 
   useEffect(() => {
-    fetch(`${apiUrl || 'http://localhost:8000'}/health`)
-      .then(res => res.ok ? setHealthStatus('ok') : setHealthStatus('error'))
-      .catch(() => setHealthStatus('error'))
+    const controller = new AbortController()
+    const target = `${apiUrl || 'http://localhost:8000'}/health`
+
+    fetch(target, { signal: controller.signal })
+      .then(async res => {
+        if (res.ok) {
+          setHealthStatus('ok')
+          setHealthDetail(null)
+          return
+        }
+        const body = await res.json().catch(() => null) as { status?: string; db_reachable?: boolean } | null
+        setHealthStatus('error')
+        setHealthDetail(
+          body?.db_reachable === false
+            ? `Backend reachable but its database is unavailable (HTTP ${res.status}).`
+            : `Backend responded with HTTP ${res.status}.`
+        )
+      })
+      .catch((err: unknown) => {
+        if (err instanceof Error && err.name === 'AbortError') return
+        console.error(`Health check against ${target} failed`, err)
+        setHealthStatus('error')
+        setHealthDetail(err instanceof Error ? err.message : 'Backend unreachable.')
+      })
+
+    return () => controller.abort()
   }, [apiUrl])
 
   return (
@@ -638,6 +724,9 @@ const SettingsTab = ({
             {healthStatus === 'ok' ? 'Connected' : healthStatus === 'error' ? 'Offline / Mock' : 'Checking…'}
           </span>
         </div>
+        {healthDetail && (
+          <p role="alert" className="text-xs text-rose-400">{healthDetail}</p>
+        )}
       </div>
 
       {/* Mock Mode Toggle */}
@@ -884,20 +973,38 @@ export default function App() {
   const [savedReports, setSavedReports] = useState<ApiResponse[]>(() => {
     try {
       const saved = localStorage.getItem('vc_saved_reports')
-      return saved ? JSON.parse(saved) : []
-    } catch {
+      if (!saved) return []
+      const parsed: unknown = JSON.parse(saved)
+      if (!Array.isArray(parsed)) {
+        console.warn('Discarding saved reports: stored value is not an array')
+        return []
+      }
+      const valid = parsed.filter(isApiResponse)
+      if (valid.length !== parsed.length) {
+        console.warn(`Discarded ${parsed.length - valid.length} malformed saved report(s) from localStorage`)
+      }
+      return valid
+    } catch (err) {
+      console.error('Could not read saved reports from localStorage', err)
       return []
     }
   })
 
   const canvasRef = useRef<HTMLDivElement>(null)
 
+  const [storageWarning, setStorageWarning] = useState<string | null>(null)
+
   // Save reports to localStorage whenever updated
   useEffect(() => {
     try {
       localStorage.setItem('vc_saved_reports', JSON.stringify(savedReports))
-    } catch {
-      // Ignore localStorage full errors
+      setStorageWarning(null)
+    } catch (err) {
+      console.error('Could not persist saved reports to localStorage', err)
+      setStorageWarning(
+        'Report history could not be saved in this browser (storage full or unavailable). '
+        + 'Reports will be lost when you reload.'
+      )
     }
   }, [savedReports])
 
@@ -927,11 +1034,32 @@ export default function App() {
         throw new Error('Rate limit reached. Please wait a moment and try again.')
       }
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}))
-        throw new Error((body as { detail?: string }).detail ?? `Server error (${response.status})`)
+        const body = await response.json().catch((err: unknown) => {
+          console.error(`Could not parse error body for HTTP ${response.status}`, err)
+          return {}
+        })
+        const detail = (body as { detail?: unknown }).detail
+        throw new Error(
+          typeof detail === 'string'
+            ? detail
+            : `Server error (${response.status} ${response.statusText || 'error'})`
+        )
       }
 
-      const data = await response.json() as ApiResponse
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch (err) {
+        console.error('Could not parse the thesis response body', err)
+        throw new Error('The server returned a response that could not be read. Please retry.')
+      }
+
+      if (!isApiResponse(payload)) {
+        console.error('Thesis response failed validation', payload)
+        throw new Error('The server returned an incomplete report. Please try again.')
+      }
+
+      const data = payload
       setResult(data)
 
       // Add to saved reports history (avoiding duplicate IDs)
@@ -940,11 +1068,15 @@ export default function App() {
       // Scroll canvas to top
       canvasRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err: unknown) {
+      console.error('Thesis generation failed', err)
       if (err instanceof Error) {
-        setError(err.name === 'TimeoutError'
-          ? 'Request timed out. The AI is taking longer than expected — please retry.'
-          : err.message
-        )
+        if (err.name === 'TimeoutError') {
+          setError('Request timed out. The AI is taking longer than expected — please retry.')
+        } else if (err.name === 'TypeError') {
+          setError(`Could not reach the backend at ${API_URL || 'http://localhost:8000'}. Check that it is running.`)
+        } else {
+          setError(err.message)
+        }
       } else {
         setError('An unexpected error occurred. Please try again.')
       }
@@ -1009,6 +1141,13 @@ export default function App() {
               {!loading && result  && <ReportCanvas data={result} />}
               {!loading && !result && <EmptyState onSelectPreset={handleSelectPreset} />}
             </>
+          )}
+
+          {storageWarning && (
+            <div role="alert" className="flex items-start gap-2 p-3 mb-4 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs text-amber-300">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{storageWarning}</span>
+            </div>
           )}
 
           {activeTab === 'my-reports' && (
