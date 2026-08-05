@@ -105,26 +105,22 @@ class Base(DeclarativeBase):
 
 
 if IS_SQLITE:
-    from sqlalchemy import String as UUIDColumn
-    uuid_default = lambda: str(uuid.uuid4())  # noqa: E731
-
-    class ThesisReport(Base):
-        __tablename__ = "thesis_reports"
-        id          = Column(UUIDColumn(36), primary_key=True, default=uuid_default)
-        niche       = Column(String(255), nullable=False, index=True)
-        skills      = Column(Text, nullable=False)
-        report_json = Column(Text, nullable=False)
-        created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    ID_COLUMN_TYPE = String(36)
+    ID_DEFAULT = lambda: str(uuid.uuid4())  # noqa: E731
 else:
     from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-    class ThesisReport(Base):  # type: ignore[no-redef]
-        __tablename__ = "thesis_reports"
-        id          = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-        niche       = Column(String(255), nullable=False, index=True)
-        skills      = Column(Text, nullable=False)
-        report_json = Column(Text, nullable=False)
-        created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    ID_COLUMN_TYPE = PG_UUID(as_uuid=True)
+    ID_DEFAULT = uuid.uuid4
+
+
+class ThesisReport(Base):
+    __tablename__ = "thesis_reports"
+    id          = Column(ID_COLUMN_TYPE, primary_key=True, default=ID_DEFAULT)
+    niche       = Column(String(255), nullable=False, index=True)
+    skills      = Column(Text, nullable=False)
+    report_json = Column(Text, nullable=False)
+    created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 engine_kwargs: dict = {
@@ -234,6 +230,22 @@ class ThesisResponse(BaseModel):
     skills: str
     report: dict
     created_at: str
+
+
+def serialize_report(
+    record_id: str,
+    niche: str,
+    skills: str,
+    report: dict,
+    created_at: str,
+) -> dict:
+    return {
+        "id": record_id,
+        "niche": niche,
+        "skills": skills,
+        "report": report,
+        "created_at": created_at,
+    }
 
 
 # ─────────────────────────────────────────────────────────────
@@ -402,13 +414,9 @@ async def get_recent_reports(
     try:
         records = db.query(ThesisReport).order_by(desc(ThesisReport.created_at)).limit(limit).all()
         return [
-            {
-                "id": str(r.id),
-                "niche": r.niche,
-                "skills": r.skills,
-                "report": json.loads(r.report_json),
-                "created_at": r.created_at.isoformat(),
-            }
+            serialize_report(
+                str(r.id), r.niche, r.skills, json.loads(r.report_json), r.created_at.isoformat()
+            )
             for r in records
         ]
     except Exception as exc:
@@ -490,12 +498,6 @@ async def generate_thesis(
 
     # ── 4. Return Response ─────────────────────────────────
     return JSONResponse(
-        content={
-            "id": record_id,
-            "niche": body.niche,
-            "skills": body.skills,
-            "report": report_data,
-            "created_at": created_at,
-        },
+        content=serialize_report(record_id, body.niche, body.skills, report_data, created_at),
         status_code=200,
     )
