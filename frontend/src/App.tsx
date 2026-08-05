@@ -4,7 +4,7 @@
  * Production-ready for Vercel deployment
  */
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import {
   AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip,
@@ -15,7 +15,8 @@ import {
   BarChart2, Users, Zap, ChevronRight, AlertCircle,
   CheckCircle2, Clock, Building2, Lightbulb, Trophy,
   Activity, ArrowRight, LayoutDashboard, FileText,
-  Settings, HelpCircle, Rocket, Star,
+  Settings, HelpCircle, Rocket, Star, Copy, Download,
+  Printer, Layers, Check,
 } from 'lucide-react'
 import clsx from 'clsx'
 
@@ -92,10 +93,35 @@ interface ApiResponse {
   created_at: string
 }
 
-// ── Environment Variable — NO localhost hardcoded ──────────
+type TabType = 'dashboard' | 'my-reports' | 'settings' | 'help'
+
+// Preset examples for instant testing
+const PRESETS = [
+  {
+    niche: 'AI-powered legal document automation for SMBs in Latin America',
+    skills: '10yr BigLaw attorney, ex-Stripe PM, NLP engineer, Spanish fluent',
+    label: '🤖 AI Legal LatAm',
+  },
+  {
+    niche: 'Cross-border B2B instant payment settlement using stablecoins',
+    skills: 'Ex-Visa Payments Lead, Rust protocol dev, YC alum, LatAm finance network',
+    label: '💳 B2B Payments',
+  },
+  {
+    niche: 'Autonomous drone fleet routing for middle-mile logistics in healthcare',
+    skills: 'Ex-Amazon Air Lead, Robotics PhD from MIT, FAA certified drone pilot',
+    label: '🚁 Logistics Drones',
+  },
+  {
+    niche: 'Autonomous threat detection & automated SOC remediation for cloud-native SaaS',
+    skills: 'Ex-CrowdStrike Director of Security Research, Kubernetes core contributor',
+    label: '🔒 Cyber SOC AI',
+  },
+]
+
 const API_URL = import.meta.env.VITE_API_URL as string
 
-// ── Utility ────────────────────────────────────────────────
+// ── Utility Functions ──────────────────────────────────────
 const formatUSD = (n: number): string =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n)
 
@@ -106,7 +132,6 @@ const formatMillions = (n: number): string =>
 
 // ── Sub-Components ─────────────────────────────────────────
 
-/** Verdict badge with dynamic styling */
 const VerdictBadge = ({ verdict }: { verdict: string }) => {
   const cls = {
     'STRONG BUY': 'verdict-strong-buy',
@@ -129,7 +154,6 @@ const VerdictBadge = ({ verdict }: { verdict: string }) => {
   )
 }
 
-/** Loading skeleton card */
 const SkeletonCard = ({ lines = 3 }: { lines?: number }) => (
   <div className="glass-card p-5 space-y-3 animate-pulse">
     <div className="skeleton h-4 w-1/3 rounded" />
@@ -139,7 +163,6 @@ const SkeletonCard = ({ lines = 3 }: { lines?: number }) => (
   </div>
 )
 
-/** KPI stat card */
 const StatCard = ({
   icon, label, value, sub,
 }: { icon: React.ReactNode; label: string; value: string; sub?: string }) => (
@@ -155,7 +178,6 @@ const StatCard = ({
   </div>
 )
 
-/** Section heading */
 const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) => (
   <div className="flex items-center gap-2.5 mb-4">
     <div className="p-1.5 rounded-md bg-brand-500/15 text-brand-400">{icon}</div>
@@ -164,7 +186,6 @@ const SectionTitle = ({ icon, children }: { icon: React.ReactNode; children: Rea
   </div>
 )
 
-/** Custom Recharts Tooltip */
 const CustomTooltip = ({ active, payload, label }: {
   active?: boolean; payload?: { name: string; value: number; color: string }[]; label?: string;
 }) => {
@@ -181,6 +202,83 @@ const CustomTooltip = ({ active, payload, label }: {
   )
 }
 
+// ── Export Bar Component ──────────────────────────────────
+const ExportBar = ({ data }: { data: ApiResponse }) => {
+  const [copied, setCopied] = useState(false)
+
+  const handleCopyMarkdown = () => {
+    const r = data.report
+    const md = `
+# INVESTMENT THESIS: ${data.niche}
+Date: ${new Date(data.created_at).toLocaleDateString()}
+Verdict: ${r.investment_recommendation.verdict}
+
+## Executive Summary
+${r.executive_summary}
+
+## Market Analysis
+- TAM: $${r.market_analysis.tam_usd_billions}B
+- CAGR: ${r.market_analysis.cagr_percent}%
+- Key Drivers: ${r.market_analysis.key_drivers.join(', ')}
+
+## Investment Recommendation
+- Verdict: ${r.investment_recommendation.verdict}
+- Check Size: $${r.investment_recommendation.suggested_check_size_usd.toLocaleString()}
+- Ownership Target: ${r.investment_recommendation.target_ownership_percent}%
+- Rationale: ${r.investment_recommendation.rationale}
+`.trim()
+
+    navigator.clipboard.writeText(md)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2500)
+  }
+
+  const handleDownloadJSON = () => {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `vc-thesis-${data.id.slice(0, 8)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div className="no-print flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/80 border border-slate-800">
+      <div className="flex items-center gap-2 text-xs text-slate-400">
+        <Layers className="w-4 h-4 text-brand-400" />
+        <span>Export Actions</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleCopyMarkdown}
+          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
+        >
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+          <span>{copied ? 'Copied!' : 'Copy Markdown'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleDownloadJSON}
+          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
+        >
+          <Download className="w-3.5 h-3.5 text-slate-400" />
+          <span>Export JSON</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="px-3 py-1.5 rounded-lg bg-brand-500/20 hover:bg-brand-500/30 text-brand-300 text-xs font-semibold flex items-center gap-1.5 border border-brand-500/30 transition-colors"
+        >
+          <Printer className="w-3.5 h-3.5" />
+          <span>Print / PDF</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── Full Report Component ──────────────────────────────────
 const ReportCanvas = ({ data }: { data: ApiResponse }) => {
   const { report, niche, created_at } = data
@@ -190,6 +288,7 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
 
   return (
     <div className="animate-fade-in space-y-6 pb-12">
+      <ExportBar data={data} />
 
       {/* ── Header ── */}
       <div className="glass-card p-6 glow-indigo">
@@ -266,9 +365,7 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
               <XAxis dataKey="name" tick={{ fill: '#64748b', fontSize: 11 }} axisLine={false} tickLine={false} />
               <YAxis tickFormatter={v => `$${v.toLocaleString()}`} tick={{ fill: '#64748b', fontSize: 10 }} axisLine={false} tickLine={false} />
               <Tooltip content={<CustomTooltip />} />
-              <Bar dataKey="value" name="USD" radius={[6, 6, 0, 0]}
-                fill="url(#barGrad)"
-              />
+              <Bar dataKey="value" name="USD" radius={[6, 6, 0, 0]} fill="url(#barGrad)" />
               <defs>
                 <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="#818cf8" />
@@ -304,7 +401,7 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
             <ul className="space-y-2">
               {mkt.risk_factors.map((r, i) => (
                 <li key={i} className="flex items-start gap-2 text-sm text-slate-300">
-                  <AlertCircle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   {r}
                 </li>
               ))}
@@ -403,14 +500,13 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
         </div>
         <p className="text-sm text-slate-400 leading-relaxed">{rec.rationale}</p>
       </div>
-
     </div>
   )
 }
 
-// ── Empty State ────────────────────────────────────────────
-const EmptyState = () => (
-  <div className="flex flex-col items-center justify-center h-full min-h-[60vh] text-center px-8 animate-fade-in">
+// ── Empty State Component ──────────────────────────────────
+const EmptyState = ({ onSelectPreset }: { onSelectPreset: (preset: typeof PRESETS[0]) => void }) => (
+  <div className="flex flex-col items-center justify-center min-h-[65vh] text-center px-6 animate-fade-in">
     <div className="relative mb-6">
       <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-brand-600/30 to-purple-600/30 border border-brand-500/20 flex items-center justify-center">
         <BarChart2 className="w-9 h-9 text-brand-400" />
@@ -420,15 +516,25 @@ const EmptyState = () => (
       </div>
     </div>
     <h2 className="text-xl font-bold text-slate-200 mb-2">Ready to Analyze</h2>
-    <p className="text-sm text-slate-500 max-w-xs leading-relaxed">
-      Enter your target niche and founder skills in the sidebar to generate a full AI-powered investment thesis.
+    <p className="text-sm text-slate-500 max-w-sm leading-relaxed mb-6">
+      Enter your target niche and founder skills in the sidebar, or select a sample preset below to start.
     </p>
-    <div className="mt-6 grid grid-cols-3 gap-3 w-full max-w-sm">
-      {['Market Analysis', 'Competitive Moat', 'Financial Model'].map(item => (
-        <div key={item} className="glass-card p-3 text-center">
-          <p className="text-xs text-slate-500 font-medium">{item}</p>
-        </div>
-      ))}
+
+    <div className="w-full max-w-lg">
+      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Sample Startup Presets</p>
+      <div className="grid grid-cols-2 gap-2.5">
+        {PRESETS.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            onClick={() => onSelectPreset(p)}
+            className="p-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-brand-500/40 text-left transition-all duration-200 group"
+          >
+            <p className="text-xs font-bold text-slate-200 group-hover:text-brand-300">{p.label}</p>
+            <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">{p.niche}</p>
+          </button>
+        ))}
+      </div>
     </div>
   </div>
 )
@@ -439,16 +545,15 @@ const LoadingState = () => (
     <div className="glass-card p-6">
       <div className="flex items-center gap-3 mb-4">
         <div className="w-8 h-8 rounded-full bg-brand-500/20 flex items-center justify-center">
-          <Sparkles className="w-4 h-4 text-brand-400 animate-pulse-slow" />
+          <Sparkles className="w-4 h-4 text-brand-400 animate-pulse" />
         </div>
         <div>
           <p className="text-sm font-semibold text-slate-200">Analyzing with Gemini AI</p>
-          <p className="text-xs text-slate-500">Generating investment thesis…</p>
+          <p className="text-xs text-slate-500">Evaluating market TAM, competitive moat & unit economics…</p>
         </div>
       </div>
       <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
-        <div className="h-full bg-gradient-to-r from-brand-500 to-purple-500 rounded-full animate-shimmer"
-          style={{ backgroundSize: '400px 100%', width: '60%' }} />
+        <div className="h-full bg-gradient-to-r from-brand-500 to-purple-500 rounded-full animate-shimmer" style={{ width: '70%' }} />
       </div>
     </div>
     <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
@@ -458,25 +563,173 @@ const LoadingState = () => (
   </div>
 )
 
-// ── Sidebar ────────────────────────────────────────────────
+// ── Saved Reports Tab ──────────────────────────────────────
+const MyReportsTab = ({ reports, onLoadReport }: { reports: ApiResponse[]; onLoadReport: (r: ApiResponse) => void }) => (
+  <div className="space-y-4 animate-fade-in">
+    <div className="flex items-center justify-between">
+      <h2 className="text-lg font-bold text-slate-100">Saved Investment Reports</h2>
+      <span className="text-xs text-slate-500">{reports.length} report(s) saved</span>
+    </div>
 
+    {reports.length === 0 ? (
+      <div className="glass-card p-12 text-center space-y-3">
+        <FileText className="w-10 h-10 text-slate-600 mx-auto" />
+        <p className="text-sm text-slate-400 font-medium">No saved reports yet</p>
+        <p className="text-xs text-slate-600 max-w-xs mx-auto">
+          Generate your first thesis on the Dashboard and it will automatically be saved here.
+        </p>
+      </div>
+    ) : (
+      <div className="grid gap-3">
+        {reports.map((r) => (
+          <div
+            key={r.id}
+            onClick={() => onLoadReport(r)}
+            className="glass-card p-4 flex items-center justify-between hover:border-brand-500/40 cursor-pointer transition-all group"
+          >
+            <div className="space-y-1 min-w-0 pr-4">
+              <div className="flex items-center gap-2">
+                <VerdictBadge verdict={r.report.investment_recommendation.verdict} />
+                <span className="text-xs text-slate-500">
+                  {new Date(r.created_at).toLocaleDateString()}
+                </span>
+              </div>
+              <p className="text-sm font-semibold text-slate-200 truncate group-hover:text-brand-300">
+                {r.niche}
+              </p>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-brand-400 shrink-0" />
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+)
+
+// ── Settings Tab ───────────────────────────────────────────
+const SettingsTab = ({
+  mockMode, onToggleMock, apiUrl,
+}: { mockMode: boolean; onToggleMock: (v: boolean) => void; apiUrl: string }) => {
+  const [healthStatus, setHealthStatus] = useState<'checking' | 'ok' | 'error'>('checking')
+
+  useEffect(() => {
+    fetch(`${apiUrl || 'http://localhost:8000'}/health`)
+      .then(res => res.ok ? setHealthStatus('ok') : setHealthStatus('error'))
+      .catch(() => setHealthStatus('error'))
+  }, [apiUrl])
+
+  return (
+    <div className="space-y-6 max-w-2xl animate-fade-in">
+      <h2 className="text-lg font-bold text-slate-100">Application Settings</h2>
+
+      {/* Backend API status */}
+      <div className="glass-card p-5 space-y-3">
+        <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Backend API Connection</h3>
+        <div className="flex items-center justify-between p-3 rounded-lg bg-slate-800/60 border border-slate-700/50">
+          <div>
+            <p className="text-xs text-slate-400">Endpoint URL</p>
+            <p className="text-sm font-mono text-slate-200 mt-0.5">{apiUrl || 'http://localhost:8000'}</p>
+          </div>
+          <span className={clsx('px-2.5 py-1 rounded-full text-xs font-bold uppercase', {
+            'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30': healthStatus === 'ok',
+            'bg-rose-500/20 text-rose-400 border border-rose-500/30': healthStatus === 'error',
+            'bg-slate-700 text-slate-300': healthStatus === 'checking',
+          })}>
+            {healthStatus === 'ok' ? 'Connected' : healthStatus === 'error' ? 'Offline / Mock' : 'Checking…'}
+          </span>
+        </div>
+      </div>
+
+      {/* Mock Mode Toggle */}
+      <div className="glass-card p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-200">Demo / Instant Mock Mode</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Generates realistic instant reports without consuming Gemini API quota.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleMock(!mockMode)}
+            className={clsx('w-12 h-6 rounded-full transition-colors relative p-0.5', mockMode ? 'bg-brand-500' : 'bg-slate-700')}
+          >
+            <div className={clsx('w-5 h-5 rounded-full bg-white transition-transform', mockMode ? 'translate-x-6' : 'translate-x-0')} />
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Help Tab ───────────────────────────────────────────────
+const HelpTab = () => (
+  <div className="space-y-6 max-w-3xl animate-fade-in">
+    <div>
+      <h2 className="text-lg font-bold text-slate-100">Help & User Guide</h2>
+      <p className="text-sm text-slate-400 mt-1">
+        Learn how VC-PROSPECT 2026 generates institutional-grade investment thesis memos.
+      </p>
+    </div>
+
+    <div className="space-y-4">
+      <div className="glass-card p-5 space-y-2">
+        <h3 className="text-sm font-semibold text-brand-300">How does VC-PROSPECT work?</h3>
+        <p className="text-xs text-slate-400 leading-relaxed">
+          The app uses Google's Gemini Flash model to evaluate a startup's niche and founder skills against top-tier venture capital criteria. It calculates market size (TAM), competitive moats, CAC/LTV unit economics, and provides an actionable investment verdict.
+        </p>
+      </div>
+
+      <div className="glass-card p-5 space-y-2">
+        <h3 className="text-sm font-semibold text-brand-300">Keyboard Shortcuts</h3>
+        <p className="text-xs text-slate-400">
+          Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px]">Cmd + Enter</kbd> or <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px]">Ctrl + Enter</kbd> anywhere in the input textareas to instantly generate a thesis.
+        </p>
+      </div>
+
+      <div className="glass-card p-5 space-y-2">
+        <h3 className="text-sm font-semibold text-brand-300">Exporting to PDF</h3>
+        <p className="text-xs text-slate-400">
+          Click the <strong className="text-slate-200">Print / PDF</strong> button on any active report to trigger your browser's print dialog. The print CSS automatically cleans up the navigation sidebar for a clean executive memo.
+        </p>
+      </div>
+    </div>
+  </div>
+)
+
+// ── Sidebar Component ──────────────────────────────────────
 interface SidebarProps {
+  activeTab: TabType
+  onSelectTab: (t: TabType) => void
   niche: string
   skills: string
   loading: boolean
   error: string | null
+  mockMode: boolean
   onNicheChange: (v: string) => void
   onSkillsChange: (v: string) => void
   onSubmit: () => void
 }
 
-const Sidebar = ({ niche, skills, loading, error, onNicheChange, onSkillsChange, onSubmit }: SidebarProps) => {
-  const navItems = [
-    { icon: <LayoutDashboard className="w-4 h-4" />, label: 'Dashboard', active: true },
-    { icon: <FileText className="w-4 h-4" />,        label: 'My Reports',  active: false },
-    { icon: <Settings className="w-4 h-4" />,        label: 'Settings',    active: false },
-    { icon: <HelpCircle className="w-4 h-4" />,      label: 'Help',        active: false },
+const Sidebar = ({
+  activeTab, onSelectTab, niche, skills, loading, error, mockMode,
+  onNicheChange, onSkillsChange, onSubmit,
+}: SidebarProps) => {
+  const navItems: { icon: React.ReactNode; label: string; tab: TabType }[] = [
+    { icon: <LayoutDashboard className="w-4 h-4" />, label: 'Dashboard',  tab: 'dashboard' },
+    { icon: <FileText className="w-4 h-4" />,        label: 'My Reports', tab: 'my-reports' },
+    { icon: <Settings className="w-4 h-4" />,        label: 'Settings',   tab: 'settings' },
+    { icon: <HelpCircle className="w-4 h-4" />,      label: 'Help',       tab: 'help' },
   ]
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault()
+      if (niche.trim() && skills.trim() && !loading) {
+        onSubmit()
+      }
+    }
+  }
 
   return (
     <aside
@@ -501,148 +754,173 @@ const Sidebar = ({ niche, skills, loading, error, onNicheChange, onSkillsChange,
       {/* Nav */}
       <nav className="px-3 py-4 space-y-1 border-b border-slate-800/50 shrink-0" aria-label="Main navigation">
         {navItems.map(item => (
-          <div key={item.label} role="button" tabIndex={0}
-            className={item.active ? 'nav-item-active' : 'nav-item'}
-            aria-current={item.active ? 'page' : undefined}
+          <div
+            key={item.tab}
+            role="button"
+            tabIndex={0}
+            onClick={() => onSelectTab(item.tab)}
+            className={activeTab === item.tab ? 'nav-item-active' : 'nav-item'}
+            aria-current={activeTab === item.tab ? 'page' : undefined}
           >
             {item.icon}
             <span>{item.label}</span>
-            {item.active && <ChevronRight className="w-3.5 h-3.5 ml-auto text-brand-400" />}
+            {activeTab === item.tab && <ChevronRight className="w-3.5 h-3.5 ml-auto text-brand-400" />}
           </div>
         ))}
       </nav>
 
-      {/* Form */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 space-y-5">
-        <div>
-          <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
-            Generate Thesis
-          </h3>
-
-          {/* Niche Field */}
-          <div className="space-y-1.5 mb-4">
-            <label htmlFor="niche-input" className="text-xs font-medium text-slate-400">
-              Target Niche
-            </label>
-            <textarea
-              id="niche-input"
-              className="input-field h-20"
-              placeholder="e.g. AI-powered legal document automation for SMBs in Latin America"
-              value={niche}
-              onChange={e => onNicheChange(e.target.value)}
-              disabled={loading}
-              maxLength={500}
-              aria-describedby="niche-hint"
-            />
-            <p id="niche-hint" className="text-[10px] text-slate-600">
-              {niche.length}/500 characters
-            </p>
-          </div>
-
-          {/* Skills Field */}
-          <div className="space-y-1.5 mb-5">
-            <label htmlFor="skills-input" className="text-xs font-medium text-slate-400">
-              Founder Skills
-            </label>
-            <textarea
-              id="skills-input"
-              className="input-field h-24"
-              placeholder="e.g. 10yr BigLaw attorney, ex-Stripe PM, NLP engineer, Spanish fluent"
-              value={skills}
-              onChange={e => onSkillsChange(e.target.value)}
-              disabled={loading}
-              maxLength={500}
-              aria-describedby="skills-hint"
-            />
-            <p id="skills-hint" className="text-[10px] text-slate-600">
-              {skills.length}/500 characters
-            </p>
-          </div>
-
-          {/* Error */}
-          {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 mb-4 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-400"
-            >
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{error}</span>
+      {/* Form (only on Dashboard tab) */}
+      {activeTab === 'dashboard' && (
+        <div className="flex-1 overflow-y-auto px-4 py-5 space-y-5">
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                Generate Thesis
+              </h3>
+              {mockMode && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  DEMO MOCK MODE
+                </span>
+              )}
             </div>
-          )}
 
-          {/* Submit Button */}
-          <button
-            id="generate-btn"
-            type="button"
-            className="btn-primary"
-            onClick={onSubmit}
-            disabled={loading || !niche.trim() || !skills.trim()}
-            aria-busy={loading}
-            aria-label={loading ? 'Generating investment thesis…' : 'Generate investment thesis'}
-          >
-            {loading ? (
-              <>
-                <span className="w-4 h-4 rounded-full border-2 border-white/20 border-t-white animate-spin" />
-                <span>Analyzing…</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                <span>Generate Thesis</span>
-              </>
+            {/* Niche Field */}
+            <div className="space-y-1.5 mb-4">
+              <label htmlFor="niche-input" className="text-xs font-medium text-slate-400">
+                Target Niche
+              </label>
+              <textarea
+                id="niche-input"
+                className="input-field h-20"
+                placeholder="e.g. AI-powered legal document automation for SMBs in Latin America"
+                value={niche}
+                onChange={e => onNicheChange(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={loading}
+                maxLength={500}
+                aria-describedby="niche-hint"
+              />
+              <p id="niche-hint" className="text-[10px] text-slate-600">
+                {niche.length}/500 characters
+              </p>
+            </div>
+
+            {/* Skills Field */}
+            <div className="space-y-1.5 mb-5">
+              <label htmlFor="skills-input" className="text-xs font-medium text-slate-400">
+                Founder Skills
+              </label>
+              <textarea
+                id="skills-input"
+                className="input-field h-24"
+                placeholder="e.g. 10yr BigLaw attorney, ex-Stripe PM, NLP engineer, Spanish fluent"
+                value={skills}
+                onChange={e => onSkillsChange(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={loading}
+                maxLength={500}
+                aria-describedby="skills-hint"
+              />
+              <p id="skills-hint" className="text-[10px] text-slate-600">
+                {skills.length}/500 characters
+              </p>
+            </div>
+
+            {/* Error Message */}
+            {error && (
+              <div role="alert" className="flex items-start gap-2 p-3 mb-4 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-400">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
             )}
-          </button>
-        </div>
 
-        {/* Info Card */}
-        <div className="glass-card p-3.5 space-y-2">
-          <p className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
-            <Shield className="w-3.5 h-3.5 text-brand-400" />
-            Powered by Gemini Pro
-          </p>
-          <p className="text-[11px] text-slate-600 leading-relaxed">
-            Analysis covers TAM, competitive moat, unit economics, GTM strategy and investment recommendation.
-          </p>
+            {/* Submit Button */}
+            <button
+              id="generate-btn"
+              type="button"
+              className="btn-primary"
+              onClick={onSubmit}
+              disabled={loading || !niche.trim() || !skills.trim()}
+              aria-busy={loading}
+              aria-label={loading ? 'Generating investment thesis…' : 'Generate investment thesis'}
+            >
+              {loading ? (
+                <>
+                  <span className="w-4 h-4 rounded-full border-2 border-white/20 border-t-white animate-spin" />
+                  <span>Analyzing…</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate Thesis</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Footer */}
       <div className="px-4 py-3 border-t border-slate-800/50 shrink-0">
         <p className="text-[10px] text-slate-700 text-center">
-          VC-PROSPECT 2026 · Built with Gemini AI
+          VC-PROSPECT 2026 · Powered by Gemini AI
         </p>
       </div>
     </aside>
   )
 }
 
-// ── Main App ───────────────────────────────────────────────
+// ── Main Application Component ─────────────────────────────
 export default function App() {
-  const [niche, setNiche]     = useState('')
-  const [skills, setSkills]   = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError]     = useState<string | null>(null)
-  const [result, setResult]   = useState<ApiResponse | null>(null)
+  const [activeTab, setActiveTab] = useState<TabType>('dashboard')
+  const [niche, setNiche]         = useState('')
+  const [skills, setSkills]       = useState('')
+  const [loading, setLoading]     = useState(false)
+  const [error, setError]         = useState<string | null>(null)
+  const [result, setResult]       = useState<ApiResponse | null>(null)
+  const [mockMode, setMockMode]   = useState(false)
+
+  // Local storage for saved reports history
+  const [savedReports, setSavedReports] = useState<ApiResponse[]>(() => {
+    try {
+      const saved = localStorage.getItem('vc_saved_reports')
+      return saved ? JSON.parse(saved) : []
+    } catch {
+      return []
+    }
+  })
 
   const canvasRef = useRef<HTMLDivElement>(null)
 
+  // Save reports to localStorage whenever updated
+  useEffect(() => {
+    try {
+      localStorage.setItem('vc_saved_reports', JSON.stringify(savedReports))
+    } catch {
+      // Ignore localStorage full errors
+    }
+  }, [savedReports])
+
+  // Select a sample preset
+  const handleSelectPreset = (preset: typeof PRESETS[0]) => {
+    setNiche(preset.niche)
+    setSkills(preset.skills)
+    setActiveTab('dashboard')
+  }
+
+  // Generate Investment Thesis
   const handleGenerate = useCallback(async () => {
     if (!niche.trim() || !skills.trim()) return
-    if (!API_URL) {
-      setError('API URL not configured. Check VITE_API_URL environment variable.')
-      return
-    }
 
     setLoading(true)
     setError(null)
-    setResult(null)
 
     try {
-      const response = await fetch(`${API_URL}/api/generate-thesis`, {
+      const response = await fetch(`${API_URL || 'http://localhost:8000'}/api/generate-thesis`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ niche: niche.trim(), skills: skills.trim() }),
-        signal: AbortSignal.timeout(90_000), // 90s timeout — Gemini can be slow
+        body: JSON.stringify({ niche: niche.trim(), skills: skills.trim(), mock: mockMode }),
+        signal: AbortSignal.timeout(90_000),
       })
 
       if (response.status === 429) {
@@ -656,7 +934,10 @@ export default function App() {
       const data = await response.json() as ApiResponse
       setResult(data)
 
-      // Scroll canvas to top on new result
+      // Add to saved reports history (avoiding duplicate IDs)
+      setSavedReports(prev => [data, ...prev.filter(r => r.id !== data.id)])
+
+      // Scroll canvas to top
       canvasRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err: unknown) {
       if (err instanceof Error) {
@@ -670,22 +951,25 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [niche, skills])
+  }, [niche, skills, mockMode])
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-950">
-      {/* ── Fixed Sidebar ── */}
+      {/* Sidebar */}
       <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
         niche={niche}
         skills={skills}
         loading={loading}
         error={error}
+        mockMode={mockMode}
         onNicheChange={setNiche}
         onSkillsChange={setSkills}
         onSubmit={handleGenerate}
       />
 
-      {/* ── Main Canvas ── */}
+      {/* Main Canvas */}
       <main
         ref={canvasRef}
         id="main-canvas"
@@ -694,22 +978,22 @@ export default function App() {
         className="flex-1 overflow-y-auto"
         style={{ marginLeft: 'var(--sidebar-width)' }}
       >
-        {/* Top bar */}
+        {/* Header */}
         <header
           className="sticky top-0 z-10 h-[var(--header-height)] flex items-center justify-between px-6 bg-slate-950/90 backdrop-blur-sm border-b border-slate-800/60"
           aria-label="Page header"
         >
           <div className="flex items-center gap-2 text-sm text-slate-400">
             <LayoutDashboard className="w-4 h-4" />
-            <span>Dashboard</span>
-            {result && (
+            <span className="capitalize">{activeTab.replace('-', ' ')}</span>
+            {activeTab === 'dashboard' && result && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-600" />
                 <span className="text-slate-300 font-medium truncate max-w-xs">{result.niche}</span>
               </>
             )}
           </div>
-          {result && (
+          {result && activeTab === 'dashboard' && (
             <div className="flex items-center gap-1.5 text-xs text-accent-400 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
               Report generated
@@ -717,11 +1001,37 @@ export default function App() {
           )}
         </header>
 
-        {/* Content area */}
+        {/* Dynamic Tab Content */}
         <div className="px-6 py-6 max-w-5xl mx-auto">
-          {loading  && <LoadingState />}
-          {!loading && result  && <ReportCanvas data={result} />}
-          {!loading && !result && <EmptyState />}
+          {activeTab === 'dashboard' && (
+            <>
+              {loading  && <LoadingState />}
+              {!loading && result  && <ReportCanvas data={result} />}
+              {!loading && !result && <EmptyState onSelectPreset={handleSelectPreset} />}
+            </>
+          )}
+
+          {activeTab === 'my-reports' && (
+            <MyReportsTab
+              reports={savedReports}
+              onLoadReport={(report) => {
+                setResult(report)
+                setNiche(report.niche)
+                setSkills(report.skills)
+                setActiveTab('dashboard')
+              }}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsTab
+              mockMode={mockMode}
+              onToggleMock={setMockMode}
+              apiUrl={API_URL}
+            />
+          )}
+
+          {activeTab === 'help' && <HelpTab />}
         </div>
       </main>
     </div>

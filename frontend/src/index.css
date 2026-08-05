@@ -58,7 +58,7 @@
   .nav-item {
     @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
            text-slate-400 hover:text-slate-100 hover:bg-slate-800/80
-           transition-all duration-200 cursor-default select-none;
+           transition-all duration-200 cursor-pointer select-none;
   }
   .nav-item-active {
     @apply nav-item bg-brand-500/15 text-brand-300 border border-brand-500/20;
@@ -93,4 +93,29 @@
 .section-divider {
   height: 1px;
   background: linear-gradient(90deg, transparent, #334155, transparent);
+}
+
+/* ── Print Stylesheet (Executive PDF Export) ───────────── */
+@media print {
+  #sidebar, header, .no-print, button {
+    display: none !important;
+  }
+  main {
+    margin-left: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+  .glass-card {
+    background: white !important;
+    border: 1px solid #e2e8f0 !important;
+    box-shadow: none !important;
+    color: black !important;
+  }
+  .text-slate-100, .text-slate-200, .text-slate-300 {
+    color: #0f172a !important;
+  }
+  .text-slate-400, .text-slate-500 {
+    color: #475569 !important;
+  }
 }
