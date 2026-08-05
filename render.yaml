@@ -1,0 +1,29 @@
+# Render Blueprint Specification for VC-PROSPECT 2026
+# Automatically provisions PostgreSQL and FastAPI Web Service on Render
+
+services:
+  - type: web
+    name: vc-prospect-backend-2026
+    env: python
+    region: oregon
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: https://vc-prospect-2026.vercel.app,http://localhost:5173
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vc-prospect-postgres
+          property: connectionString
+
+databases:
+  - name: vc-prospect-postgres
+    region: oregon
+    plan: free
+    databaseName: vcprospect
+    user: vcprospect_admin
