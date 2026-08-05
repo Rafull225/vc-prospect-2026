@@ -29,7 +29,8 @@ from slowapi.errors import RateLimitExceeded
 from pydantic import BaseModel, field_validator
 
 # ── Database ───────────────────────────────────────────────
-from sqlalchemy import create_engine, Column, String, Text, DateTime, desc
+from sqlalchemy import create_engine, Column, String, Text, DateTime, desc, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker, Session
 
 # ── Gemini AI ─────────────────────────────────────────────
@@ -54,7 +55,16 @@ if raw_db_url.startswith("postgres://"):
 DATABASE_URL: str = raw_db_url
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
-RATE_LIMIT: str = os.getenv("RATE_LIMIT", "15")  # requests per minute per IP
+_raw_rate_limit = os.getenv("RATE_LIMIT", "15").strip()
+try:
+    RATE_LIMIT: int = int(_raw_rate_limit)
+    if RATE_LIMIT < 1:
+        raise ValueError("RATE_LIMIT must be >= 1")
+except ValueError:
+    logger.error(
+        "Invalid RATE_LIMIT=%r — falling back to 15 requests/minute per IP.", _raw_rate_limit
+    )
+    RATE_LIMIT = 15  # requests per minute per IP
 
 # API key protecting the admin/reports endpoint. When unset, the endpoint is
 # disabled rather than exposing every stored report to anonymous callers.
@@ -144,7 +154,11 @@ def get_db():
 
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
+    try:
+        Base.metadata.create_all(bind=engine)
+    except SQLAlchemyError:
+        logger.exception("Database initialisation failed for %s", engine.url.render_as_string())
+        raise
     logger.info("Database tables verified/created.")
 
 
@@ -185,6 +199,17 @@ def require_reports_key(authorization: str = Header(default="")) -> None:
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Logs unexpected failures with a traceback instead of losing them."""
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error. Please retry in a moment."},
+    )
+
 
 # CORS — supports wildcards or whitelisted origins
 app.add_middleware(
@@ -230,6 +255,8 @@ class ThesisResponse(BaseModel):
     skills: str
     report: dict
     created_at: str
+    persisted: bool = True
+    warning: Optional[str] = None
 
 
 def serialize_report(
@@ -391,17 +418,99 @@ def clean_json_response(raw: str) -> str:
     return raw
 
 
+REQUIRED_REPORT_KEYS = frozenset({
+    "executive_summary", "market_analysis", "competitive_landscape",
+    "founder_edge", "go_to_market", "financial_projections",
+    "investment_recommendation", "market_metrics_chart",
+})
+
+
+def parse_report(raw_text: str) -> dict:
+    """Parses the model output, raising ValueError with a precise reason on any mismatch."""
+    try:
+        report_data = json.loads(clean_json_response(raw_text))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"AI response is not valid JSON: {exc}") from exc
+    if not isinstance(report_data, dict):
+        raise ValueError(f"AI response is a {type(report_data).__name__}, expected a JSON object")
+    missing = REQUIRED_REPORT_KEYS - set(report_data)
+    if missing:
+        raise ValueError(f"Missing keys in AI response: {sorted(missing)}")
+    return report_data
+
+
+def describe_gemini_error(exc: Exception) -> str:
+    """Maps an exception from the Gemini SDK to a user-facing message."""
+    err_str = f"{type(exc).__name__}: {exc}".lower()
+    if "api_key" in err_str or "api key" in err_str or "permissiondenied" in err_str or "401" in err_str:
+        return "Invalid Gemini API key or insufficient permissions. Please check GEMINI_API_KEY."
+    if "quota" in err_str or "429" in err_str or "resourceexhausted" in err_str:
+        return "Gemini API quota exceeded. Please wait a moment and try again."
+    if "deadline" in err_str or "timeout" in err_str:
+        return "The AI request timed out. Please retry in a moment."
+    return "AI service temporarily unavailable. Please retry in a moment."
+
+
+def extract_gemini_text(response) -> str:
+    """Returns the model text, raising HTTPException when the model produced no usable output.
+
+    ``response.text`` raises for blocked or truncated candidates; that failure mode is
+    reported explicitly instead of being folded into a generic transport error.
+    """
+    prompt_feedback = getattr(response, "prompt_feedback", None)
+    block_reason = getattr(prompt_feedback, "block_reason", None)
+    if block_reason:
+        logger.error("Gemini blocked the prompt: %s", block_reason)
+        raise HTTPException(
+            status_code=422,
+            detail="The AI safety filters rejected this input. Please rephrase the niche or skills.",
+        )
+
+    try:
+        raw_text = response.text
+    except Exception as exc:
+        candidates = getattr(response, "candidates", None) or []
+        finish_reasons = [str(getattr(c, "finish_reason", "UNKNOWN")) for c in candidates]
+        logger.exception("Gemini returned no usable text | finish_reasons=%s", finish_reasons)
+        detail = "The AI returned an empty response. Please retry in a moment."
+        if any("SAFETY" in fr.upper() for fr in finish_reasons):
+            detail = (
+                "The AI safety filters blocked the generated report. "
+                "Please rephrase the niche or skills."
+            )
+        elif any("MAX_TOKENS" in fr.upper() for fr in finish_reasons):
+            detail = "The AI response was cut off before completion. Please retry with a shorter input."
+        raise HTTPException(status_code=502, detail=detail) from exc
+
+    if not raw_text or not raw_text.strip():
+        logger.error("Gemini returned an empty text payload")
+        raise HTTPException(
+            status_code=502,
+            detail="The AI returned an empty response. Please retry in a moment.",
+        )
+    return raw_text
+
+
 # ─────────────────────────────────────────────────────────────
 # Endpoints
 # ─────────────────────────────────────────────────────────────
 @app.get("/health", include_in_schema=False)
-async def health_check():
-    return {
-        "status": "ok",
+async def health_check(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        db_reachable = True
+    except Exception:
+        logger.exception("Health check: database is unreachable")
+        db_reachable = False
+
+    payload = {
+        "status": "ok" if db_reachable else "degraded",
         "service": "vc-prospect-2026",
         "gemini_configured": bool(GEMINI_API_KEY),
         "db_type": "sqlite" if IS_SQLITE else "postgresql",
+        "db_reachable": db_reachable,
     }
+    return JSONResponse(content=payload, status_code=200 if db_reachable else 503)
 
 
 @app.get("/api/reports", summary="Get recent investment thesis reports")
@@ -413,15 +522,24 @@ async def get_recent_reports(
     """Returns recently generated investment thesis reports."""
     try:
         records = db.query(ThesisReport).order_by(desc(ThesisReport.created_at)).limit(limit).all()
-        return [
-            serialize_report(
-                str(r.id), r.niche, r.skills, json.loads(r.report_json), r.created_at.isoformat()
-            )
-            for r in records
-        ]
     except Exception as exc:
-        logger.error(f"DB read error: {exc}")
-        return []
+        logger.exception("DB read error while listing reports")
+        raise HTTPException(
+            status_code=503,
+            detail="Report history is temporarily unavailable. Please retry in a moment.",
+        ) from exc
+
+    reports = []
+    for r in records:
+        try:
+            report = json.loads(r.report_json)
+        except json.JSONDecodeError:
+            logger.exception("Skipping report %s: stored report_json is not valid JSON", r.id)
+            continue
+        reports.append(
+            serialize_report(str(r.id), r.niche, r.skills, report, r.created_at.isoformat())
+        )
+    return reports
 
 
 @app.post(
@@ -434,7 +552,7 @@ async def generate_thesis(
     request: Request,
     body: ThesisRequest,
     db: Session = Depends(get_db),
-) -> JSONResponse:
+) -> ThesisResponse:
     logger.info(f"Thesis request | niche='{body.niche}' | mock={body.mock} | ip={get_remote_address(request)}")
 
     # ── Mock Mode Check ────────────────────────────────────
@@ -447,38 +565,25 @@ async def generate_thesis(
         try:
             prompt = build_prompt(body.niche, body.skills)
             response = gemini_model.generate_content(prompt)
-            raw_text = response.text
         except Exception as exc:
-            logger.error(f"Gemini API error: {exc}")
-            err_str = str(exc).lower()
-            if "api_key" in err_str or "invalid" in err_str or "401" in err_str:
-                detail = "Invalid Gemini API key. Please check your GEMINI_API_KEY in Render."
-            elif "quota" in err_str or "429" in err_str or "resource" in err_str:
-                detail = "Gemini API quota exceeded. Please wait a moment and try again."
-            else:
-                detail = "AI service temporarily unavailable. Please retry in a moment."
-            raise HTTPException(status_code=502, detail=detail)
+            logger.exception("Gemini API error")
+            raise HTTPException(status_code=502, detail=describe_gemini_error(exc)) from exc
+
+        raw_text = extract_gemini_text(response)
 
         # ── 2. Parse & Validate JSON ───────────────────────
         try:
-            cleaned = clean_json_response(raw_text)
-            report_data = json.loads(cleaned)
-            required_keys = {
-                "executive_summary", "market_analysis", "competitive_landscape",
-                "founder_edge", "go_to_market", "financial_projections",
-                "investment_recommendation", "market_metrics_chart",
-            }
-            missing = required_keys - set(report_data.keys())
-            if missing:
-                raise ValueError(f"Missing keys in AI response: {missing}")
-        except (json.JSONDecodeError, ValueError) as exc:
-            logger.error(f"JSON parse error: {exc} | raw={raw_text[:300]}")
+            report_data = parse_report(raw_text)
+        except ValueError as exc:
+            logger.error("Invalid AI report: %s | raw=%s", exc, raw_text[:300])
             raise HTTPException(
-                status_code=500,
+                status_code=502,
                 detail="AI returned an invalid report format. Please try again.",
-            )
+            ) from exc
 
     # ── 3. Persist to DB ───────────────────────────────────
+    persisted = True
+    warning: Optional[str] = None
     try:
         record = ThesisReport(
             niche=body.niche,
@@ -490,14 +595,19 @@ async def generate_thesis(
         db.refresh(record)
         record_id = str(record.id)
         created_at = record.created_at.isoformat()
-    except Exception as exc:
+    except Exception:
         db.rollback()
-        logger.error(f"DB write error: {exc}")
+        logger.exception("DB write error while saving thesis report")
+        persisted = False
+        warning = (
+            "This report could not be saved to the server and will not appear in report history."
+        )
         record_id = str(uuid.uuid4())
         created_at = datetime.utcnow().isoformat()
 
     # ── 4. Return Response ─────────────────────────────────
-    return JSONResponse(
-        content=serialize_report(record_id, body.niche, body.skills, report_data, created_at),
-        status_code=200,
+    return ThesisResponse(
+        **serialize_report(record_id, body.niche, body.skills, report_data, created_at),
+        persisted=persisted,
+        warning=warning,
     )

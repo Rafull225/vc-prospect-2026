@@ -70,14 +70,23 @@ class TestGetRecentReports:
     def test_rejects_out_of_range_limit(self, client, limit):
         assert client.get(f"/api/reports?limit={limit}").status_code == 422
 
-    def test_returns_empty_list_on_database_error(self, client, db_session, monkeypatch):
+    def test_reports_database_error_as_unavailable(self, client, db_session, monkeypatch):
         def boom(*args, **kwargs):
             raise RuntimeError("db down")
 
         monkeypatch.setattr(db_session, "query", boom)
         response = client.get("/api/reports")
-        assert response.status_code == 200
-        assert response.json() == []
+        assert response.status_code == 503
+        assert "temporarily unavailable" in response.json()["detail"]
+
+    def test_skips_records_with_corrupt_report_json(self, client, db_session):
+        add_report(db_session, niche="good")
+        corrupt = add_report(db_session, niche="corrupt")
+        corrupt.report_json = "{not json"
+        db_session.commit()
+
+        body = client.get("/api/reports").json()
+        assert [r["niche"] for r in body] == ["good"]
 
 
 class TestGenerateThesisMockMode:
@@ -110,7 +119,9 @@ class TestGenerateThesisMockMode:
         response = client.post("/api/generate-thesis", json={"niche": "", "skills": "ops"})
         assert response.status_code == 422
 
-    def test_returns_generated_id_when_persistence_fails(self, client, db_session, monkeypatch):
+    def test_flags_response_as_unpersisted_when_persistence_fails(
+        self, client, db_session, monkeypatch
+    ):
         def boom(*args, **kwargs):
             raise RuntimeError("write failed")
 
@@ -119,8 +130,17 @@ class TestGenerateThesisMockMode:
             "/api/generate-thesis", json={"niche": "fintech", "skills": "ops"}
         )
         assert response.status_code == 200
-        assert response.json()["id"]
+        body = response.json()
+        assert body["persisted"] is False
+        assert "could not be saved" in body["warning"]
         assert db_session.query(main.ThesisReport).count() == 0
+
+    def test_marks_successful_response_as_persisted(self, client):
+        body = client.post(
+            "/api/generate-thesis", json={"niche": "fintech", "skills": "ops"}
+        ).json()
+        assert body["persisted"] is True
+        assert body["warning"] is None
 
 
 class TestGenerateThesisAiMode:
@@ -157,7 +177,7 @@ class TestGenerateThesisAiMode:
         response = client.post(
             "/api/generate-thesis", json={"niche": "robotics", "skills": "hardware"}
         )
-        assert response.status_code == 500
+        assert response.status_code == 502
         assert "invalid report format" in response.json()["detail"]
 
     def test_rejects_ai_output_missing_required_keys(self, client, with_gemini_key, monkeypatch):
@@ -165,7 +185,33 @@ class TestGenerateThesisAiMode:
         response = client.post(
             "/api/generate-thesis", json={"niche": "robotics", "skills": "hardware"}
         )
-        assert response.status_code == 500
+        assert response.status_code == 502
+
+    def test_rejects_ai_output_that_is_not_an_object(self, client, with_gemini_key, monkeypatch):
+        fake_gemini(monkeypatch, text=json.dumps([1, 2, 3]))
+        response = client.post(
+            "/api/generate-thesis", json={"niche": "robotics", "skills": "hardware"}
+        )
+        assert response.status_code == 502
+
+    def test_reports_safety_block_as_client_error(self, client, with_gemini_key, monkeypatch):
+        def generate_content(prompt):
+            return SimpleNamespace(prompt_feedback=SimpleNamespace(block_reason="SAFETY"))
+
+        monkeypatch.setattr(main.gemini_model, "generate_content", generate_content)
+        response = client.post(
+            "/api/generate-thesis", json={"niche": "robotics", "skills": "hardware"}
+        )
+        assert response.status_code == 422
+        assert "safety filters" in response.json()["detail"]
+
+    def test_reports_empty_ai_text_as_bad_gateway(self, client, with_gemini_key, monkeypatch):
+        fake_gemini(monkeypatch, text="   ")
+        response = client.post(
+            "/api/generate-thesis", json={"niche": "robotics", "skills": "hardware"}
+        )
+        assert response.status_code == 502
+        assert "empty response" in response.json()["detail"]
 
     def test_does_not_persist_when_ai_call_fails(
         self, client, db_session, with_gemini_key, monkeypatch

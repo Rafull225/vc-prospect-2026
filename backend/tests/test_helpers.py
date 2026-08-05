@@ -100,3 +100,35 @@ class TestGetMockThesis:
         assert len(chart) == 4
         for point in chart:
             assert set(point) == {"year", "tam", "projected_revenue"}
+
+
+class TestParseReport:
+    def test_parses_fenced_report(self):
+        report = main.get_mock_thesis("n", "s")
+        assert main.parse_report(f"```json\n{json.dumps(report)}\n```") == report
+
+    def test_rejects_non_json(self):
+        with pytest.raises(ValueError, match="not valid JSON"):
+            main.parse_report("not json")
+
+    def test_rejects_non_object_json(self):
+        with pytest.raises(ValueError, match="expected a JSON object"):
+            main.parse_report("[1, 2, 3]")
+
+    def test_names_missing_keys(self):
+        with pytest.raises(ValueError, match="market_analysis"):
+            main.parse_report(json.dumps({"executive_summary": "only this"}))
+
+
+class TestDescribeGeminiError:
+    @pytest.mark.parametrize(
+        "exc,expected",
+        [
+            (RuntimeError("Invalid API_KEY"), "Invalid Gemini API key"),
+            (RuntimeError("429 quota exceeded"), "quota exceeded"),
+            (RuntimeError("deadline exceeded"), "timed out"),
+            (RuntimeError("connection reset"), "temporarily unavailable"),
+        ],
+    )
+    def test_maps_known_failures(self, exc, expected):
+        assert expected in main.describe_gemini_error(exc)
