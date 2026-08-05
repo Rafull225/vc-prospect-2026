@@ -8,6 +8,7 @@ import os
 import re
 import json
 import uuid
+import secrets
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -17,7 +18,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Load .env in local dev; Render uses its own env panel
 
 # ── FastAPI & Security ─────────────────────────────────────
-from fastapi import FastAPI, HTTPException, Request, Depends, Query
+from fastapi import FastAPI, HTTPException, Request, Depends, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -65,6 +66,10 @@ except ValueError:
     )
     RATE_LIMIT = 15  # requests per minute per IP
 
+# API key protecting the admin/reports endpoint. When unset, the endpoint is
+# disabled rather than exposing every stored report to anonymous callers.
+REPORTS_API_KEY: str = os.getenv("REPORTS_API_KEY", "").strip()
+
 _raw_origins = os.getenv(
     "ALLOWED_ORIGINS",
     "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173",
@@ -110,26 +115,22 @@ class Base(DeclarativeBase):
 
 
 if IS_SQLITE:
-    from sqlalchemy import String as UUIDColumn
-    uuid_default = lambda: str(uuid.uuid4())  # noqa: E731
-
-    class ThesisReport(Base):
-        __tablename__ = "thesis_reports"
-        id          = Column(UUIDColumn(36), primary_key=True, default=uuid_default)
-        niche       = Column(String(255), nullable=False, index=True)
-        skills      = Column(Text, nullable=False)
-        report_json = Column(Text, nullable=False)
-        created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    ID_COLUMN_TYPE = String(36)
+    ID_DEFAULT = lambda: str(uuid.uuid4())  # noqa: E731
 else:
     from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-    class ThesisReport(Base):  # type: ignore[no-redef]
-        __tablename__ = "thesis_reports"
-        id          = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-        niche       = Column(String(255), nullable=False, index=True)
-        skills      = Column(Text, nullable=False)
-        report_json = Column(Text, nullable=False)
-        created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    ID_COLUMN_TYPE = PG_UUID(as_uuid=True)
+    ID_DEFAULT = uuid.uuid4
+
+
+class ThesisReport(Base):
+    __tablename__ = "thesis_reports"
+    id          = Column(ID_COLUMN_TYPE, primary_key=True, default=ID_DEFAULT)
+    niche       = Column(String(255), nullable=False, index=True)
+    skills      = Column(Text, nullable=False)
+    report_json = Column(Text, nullable=False)
+    created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 engine_kwargs: dict = {
@@ -176,8 +177,25 @@ app = FastAPI(
     version="1.0.0",
     docs_url=None,
     redoc_url=None,
+    openapi_url=None,  # Do not expose the API schema publicly
     lifespan=lifespan,
 )
+
+
+def require_reports_key(authorization: str = Header(default="")) -> None:
+    """Guards the reports endpoint with a bearer token.
+
+    Returns 503 when no key is configured so the endpoint cannot leak stored
+    reports by default, and 401 when the supplied token does not match.
+    """
+    if not REPORTS_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Reports endpoint is not configured. Set REPORTS_API_KEY to enable it.",
+        )
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(token, REPORTS_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -239,6 +257,22 @@ class ThesisResponse(BaseModel):
     created_at: str
     persisted: bool = True
     warning: Optional[str] = None
+
+
+def serialize_report(
+    record_id: str,
+    niche: str,
+    skills: str,
+    report: dict,
+    created_at: str,
+) -> dict:
+    return {
+        "id": record_id,
+        "niche": niche,
+        "skills": skills,
+        "report": report,
+        "created_at": created_at,
+    }
 
 
 # ─────────────────────────────────────────────────────────────
@@ -409,7 +443,7 @@ def describe_gemini_error(exc: Exception) -> str:
     """Maps an exception from the Gemini SDK to a user-facing message."""
     err_str = f"{type(exc).__name__}: {exc}".lower()
     if "api_key" in err_str or "api key" in err_str or "permissiondenied" in err_str or "401" in err_str:
-        return "Invalid or unauthorised Gemini API key. Please check GEMINI_API_KEY."
+        return "Invalid Gemini API key or insufficient permissions. Please check GEMINI_API_KEY."
     if "quota" in err_str or "429" in err_str or "resourceexhausted" in err_str:
         return "Gemini API quota exceeded. Please wait a moment and try again."
     if "deadline" in err_str or "timeout" in err_str:
@@ -465,7 +499,7 @@ async def health_check(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
         db_reachable = True
-    except SQLAlchemyError:
+    except Exception:
         logger.exception("Health check: database is unreachable")
         db_reachable = False
 
@@ -483,11 +517,12 @@ async def health_check(db: Session = Depends(get_db)):
 async def get_recent_reports(
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
+    _: None = Depends(require_reports_key),
 ):
     """Returns recently generated investment thesis reports."""
     try:
         records = db.query(ThesisReport).order_by(desc(ThesisReport.created_at)).limit(limit).all()
-    except SQLAlchemyError as exc:
+    except Exception as exc:
         logger.exception("DB read error while listing reports")
         raise HTTPException(
             status_code=503,
@@ -502,13 +537,7 @@ async def get_recent_reports(
             logger.exception("Skipping report %s: stored report_json is not valid JSON", r.id)
             continue
         reports.append(
-            {
-                "id": str(r.id),
-                "niche": r.niche,
-                "skills": r.skills,
-                "report": report,
-                "created_at": r.created_at.isoformat(),
-            }
+            serialize_report(str(r.id), r.niche, r.skills, report, r.created_at.isoformat())
         )
     return reports
 
@@ -566,7 +595,7 @@ async def generate_thesis(
         db.refresh(record)
         record_id = str(record.id)
         created_at = record.created_at.isoformat()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         logger.exception("DB write error while saving thesis report")
         persisted = False
@@ -578,11 +607,7 @@ async def generate_thesis(
 
     # ── 4. Return Response ─────────────────────────────────
     return ThesisResponse(
-        id=record_id,
-        niche=body.niche,
-        skills=body.skills,
-        report=report_data,
-        created_at=created_at,
+        **serialize_report(record_id, body.niche, body.skills, report_data, created_at),
         persisted=persisted,
         warning=warning,
     )

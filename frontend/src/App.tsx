@@ -20,114 +20,13 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 
-// ── Types ──────────────────────────────────────────────────
-
-interface MarketAnalysis {
-  tam_usd_billions: number
-  cagr_percent: number
-  key_drivers: string[]
-  risk_factors: string[]
-}
-
-interface Incumbent { name: string; weakness: string }
-
-interface CompetitiveLandscape {
-  incumbents: Incumbent[]
-  white_space_opportunity: string
-}
-
-interface FounderEdge {
-  skills_alignment: string
-  moat_type: string
-  unfair_advantages: string[]
-}
-
-interface GoToMarket {
-  primary_channel: string
-  customer_segments: string[]
-  land_and_expand: string
-}
-
-interface UnitEconomics {
-  ltv_usd: number
-  cac_usd: number
-  ltv_to_cac_ratio: number
-}
-
-interface FinancialProjections {
-  year_1_arr_usd: number
-  year_3_arr_usd: number
-  break_even_months: number
-  unit_economics: UnitEconomics
-}
-
-interface InvestmentRecommendation {
-  verdict: 'STRONG BUY' | 'BUY' | 'HOLD' | 'PASS'
-  rationale: string
-  suggested_check_size_usd: number
-  target_ownership_percent: number
-}
-
-interface MarketMetric {
-  year: string
-  tam: number
-  projected_revenue: number
-}
-
-interface ThesisReport {
-  executive_summary: string
-  market_analysis: MarketAnalysis
-  competitive_landscape: CompetitiveLandscape
-  founder_edge: FounderEdge
-  go_to_market: GoToMarket
-  financial_projections: FinancialProjections
-  investment_recommendation: InvestmentRecommendation
-  market_metrics_chart: MarketMetric[]
-}
-
-interface ApiResponse {
-  id: string
-  niche: string
-  skills: string
-  report: ThesisReport
-  created_at: string
-  persisted?: boolean
-  warning?: string | null
-}
-
-// ── Response Validation ────────────────────────────────────
-// The report is rendered field-by-field, so a payload with a missing section
-// would throw during render and blank the whole app. Validate up front and
-// report the problem instead.
-const REPORT_SECTIONS: (keyof ThesisReport)[] = [
-  'executive_summary', 'market_analysis', 'competitive_landscape', 'founder_edge',
-  'go_to_market', 'financial_projections', 'investment_recommendation', 'market_metrics_chart',
-]
-
-const isApiResponse = (value: unknown): value is ApiResponse => {
-  if (typeof value !== 'object' || value === null) return false
-  const v = value as Record<string, unknown>
-  if (typeof v.id !== 'string' || typeof v.niche !== 'string' || typeof v.skills !== 'string') return false
-  if (typeof v.created_at !== 'string') return false
-  const report = v.report
-  if (typeof report !== 'object' || report === null) return false
-  const r = report as Record<string, unknown>
-  if (!REPORT_SECTIONS.every(section => r[section] !== undefined && r[section] !== null)) return false
-  const market = r.market_analysis as Record<string, unknown>
-  const fin = r.financial_projections as Record<string, unknown>
-  const comp = r.competitive_landscape as Record<string, unknown>
-  const edge = r.founder_edge as Record<string, unknown>
-  const gtm = r.go_to_market as Record<string, unknown>
-  return (
-    Array.isArray(market.key_drivers) && Array.isArray(market.risk_factors) &&
-    Array.isArray(comp.incumbents) && Array.isArray(edge.unfair_advantages) &&
-    Array.isArray(gtm.customer_segments) && Array.isArray(r.market_metrics_chart) &&
-    typeof fin.unit_economics === 'object' && fin.unit_economics !== null &&
-    typeof (fin.unit_economics as Record<string, unknown>).ltv_to_cac_ratio === 'number'
-  )
-}
-
-type TabType = 'dashboard' | 'my-reports' | 'settings' | 'help'
+import type { ApiResponse, TabType } from './types'
+import { isApiResponse } from './types'
+import { API_BASE_URL, apiUrl, checkHealth } from './lib/api'
+import { formatDate, formatMillions, formatUSD } from './lib/format'
+import { readJSON, writeJSON } from './lib/storage'
+import { GRID_PROPS, X_AXIS_PROPS, Y_AXIS_PROPS } from './lib/chartTheme'
+import { FieldLabel, IconList, Panel, ToolbarButton } from './components/primitives'
 
 // Preset examples for instant testing
 const PRESETS = [
@@ -152,17 +51,6 @@ const PRESETS = [
     label: '🔒 Cyber SOC AI',
   },
 ]
-
-const API_URL = import.meta.env.VITE_API_URL as string
-
-// ── Utility Functions ──────────────────────────────────────
-const formatUSD = (n: number): string =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n)
-
-const formatMillions = (n: number): string =>
-  n >= 1_000_000_000
-    ? `$${(n / 1_000_000_000).toFixed(1)}B`
-    : `$${(n / 1_000_000).toFixed(1)}M`
 
 // ── Sub-Components ─────────────────────────────────────────
 
@@ -205,7 +93,7 @@ const StatCard = ({
       {icon}
     </div>
     <div className="min-w-0">
-      <p className="text-xs text-slate-500 font-medium uppercase tracking-wider">{label}</p>
+      <FieldLabel>{label}</FieldLabel>
       <p className="text-lg font-bold text-slate-100 mt-0.5 truncate">{value}</p>
       {sub && <p className="text-xs text-slate-500 mt-0.5">{sub}</p>}
     </div>
@@ -245,7 +133,7 @@ const ExportBar = ({ data }: { data: ApiResponse }) => {
     const r = data.report
     const md = `
 # INVESTMENT THESIS: ${data.niche}
-Date: ${new Date(data.created_at).toLocaleDateString()}
+Date: ${formatDate(data.created_at)}
 Verdict: ${r.investment_recommendation.verdict}
 
 ## Executive Summary
@@ -305,30 +193,18 @@ ${r.executive_summary}
         )}
       </div>
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={handleCopyMarkdown}
-          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
-        >
+        <ToolbarButton onClick={handleCopyMarkdown}>
           {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
           <span>{copied ? 'Copied!' : 'Copy Markdown'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleDownloadJSON}
-          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors"
-        >
+        </ToolbarButton>
+        <ToolbarButton onClick={handleDownloadJSON}>
           <Download className="w-3.5 h-3.5 text-slate-400" />
           <span>Export JSON</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="px-3 py-1.5 rounded-lg bg-brand-500/20 hover:bg-brand-500/30 text-brand-300 text-xs font-semibold flex items-center gap-1.5 border border-brand-500/30 transition-colors"
-        >
+        </ToolbarButton>
+        <ToolbarButton onClick={() => window.print()} variant="accent">
           <Printer className="w-3.5 h-3.5" />
           <span>Print / PDF</span>
-        </button>
+        </ToolbarButton>
       </div>
     </div>
   )
@@ -361,7 +237,7 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
                 Investment Thesis
               </span>
               <span className="text-slate-600 text-xs">
-                {new Date(created_at).toLocaleDateString('en-US', { dateStyle: 'medium' })}
+                {formatDate(created_at, { dateStyle: 'medium' })}
               </span>
             </div>
             <h1 className="text-2xl font-extrabold text-slate-100 leading-tight">
@@ -404,9 +280,9 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
                   <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="year" tick={{ fill: '#64748b', fontSize: 11 }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={v => `$${(v / 1e9).toFixed(1)}B`} tick={{ fill: '#64748b', fontSize: 10 }} axisLine={false} tickLine={false} />
+              <CartesianGrid {...GRID_PROPS} />
+              <XAxis dataKey="year" {...X_AXIS_PROPS} />
+              <YAxis tickFormatter={v => `$${(v / 1e9).toFixed(1)}B`} {...Y_AXIS_PROPS} />
               <Tooltip content={<CustomTooltip />} />
               <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '11px', color: '#94a3b8', paddingTop: '8px' }} />
               <Area type="monotone" dataKey="tam" name="TAM" stroke="#6366f1" strokeWidth={2} fill="url(#tamGrad)" />
@@ -423,9 +299,9 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
               data={[{ name: 'LTV', value: fin.unit_economics.ltv_usd }, { name: 'CAC', value: fin.unit_economics.cac_usd }]}
               margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
             >
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="name" tick={{ fill: '#64748b', fontSize: 11 }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={v => `$${v.toLocaleString()}`} tick={{ fill: '#64748b', fontSize: 10 }} axisLine={false} tickLine={false} />
+              <CartesianGrid {...GRID_PROPS} />
+              <XAxis dataKey="name" {...X_AXIS_PROPS} />
+              <YAxis tickFormatter={v => `$${v.toLocaleString()}`} {...Y_AXIS_PROPS} />
               <Tooltip content={<CustomTooltip />} />
               <Bar dataKey="value" name="USD" radius={[6, 6, 0, 0]} fill="url(#barGrad)" />
               <defs>
@@ -448,26 +324,12 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
         <SectionTitle icon={<TrendingUp className="w-4 h-4" />}>Market Analysis</SectionTitle>
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
-            <p className="text-xs text-slate-500 uppercase tracking-wider mb-2 font-medium">Key Growth Drivers</p>
-            <ul className="space-y-2">
-              {mkt.key_drivers.map((d, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-slate-300">
-                  <CheckCircle2 className="w-4 h-4 text-accent-400 shrink-0 mt-0.5" />
-                  {d}
-                </li>
-              ))}
-            </ul>
+            <FieldLabel className="mb-2">Key Growth Drivers</FieldLabel>
+            <IconList items={mkt.key_drivers} icon={<CheckCircle2 className="w-4 h-4 text-accent-400 shrink-0 mt-0.5" />} />
           </div>
           <div>
-            <p className="text-xs text-slate-500 uppercase tracking-wider mb-2 font-medium">Risk Factors</p>
-            <ul className="space-y-2">
-              {mkt.risk_factors.map((r, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-slate-300">
-                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  {r}
-                </li>
-              ))}
-            </ul>
+            <FieldLabel className="mb-2">Risk Factors</FieldLabel>
+            <IconList items={mkt.risk_factors} icon={<AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />} />
           </div>
         </div>
       </div>
@@ -481,13 +343,13 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
         </div>
         <div className="grid sm:grid-cols-2 gap-3">
           {report.competitive_landscape.incumbents.map((inc, i) => (
-            <div key={i} className="flex gap-3 p-3 rounded-lg bg-slate-800/50 border border-slate-700/40">
+            <Panel key={i} className="flex gap-3">
               <Building2 className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               <div>
                 <p className="text-sm font-semibold text-slate-200">{inc.name}</p>
                 <p className="text-xs text-slate-400 mt-0.5">{inc.weakness}</p>
               </div>
-            </div>
+            </Panel>
           ))}
         </div>
       </div>
@@ -498,11 +360,11 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
         <div className="grid sm:grid-cols-2 gap-4">
           <div className="space-y-3">
             <div>
-              <p className="text-xs text-slate-500 font-medium uppercase tracking-wider mb-1">Skills Alignment</p>
+              <FieldLabel className="mb-1">Skills Alignment</FieldLabel>
               <p className="text-sm text-slate-300">{report.founder_edge.skills_alignment}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 font-medium uppercase tracking-wider mb-1">Moat Type</p>
+              <FieldLabel className="mb-1">Moat Type</FieldLabel>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-500/10 text-brand-300 text-xs font-semibold border border-brand-500/20">
                 <Zap className="w-3 h-3" />
                 {report.founder_edge.moat_type}
@@ -510,15 +372,11 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
             </div>
           </div>
           <div>
-            <p className="text-xs text-slate-500 font-medium uppercase tracking-wider mb-2">Unfair Advantages</p>
-            <ul className="space-y-2">
-              {report.founder_edge.unfair_advantages.map((a, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-slate-300">
-                  <ArrowRight className="w-3.5 h-3.5 text-brand-400 shrink-0 mt-0.5" />
-                  {a}
-                </li>
-              ))}
-            </ul>
+            <FieldLabel className="mb-2">Unfair Advantages</FieldLabel>
+            <IconList
+              items={report.founder_edge.unfair_advantages}
+              icon={<ArrowRight className="w-3.5 h-3.5 text-brand-400 shrink-0 mt-0.5" />}
+            />
           </div>
         </div>
       </div>
@@ -527,22 +385,22 @@ const ReportCanvas = ({ data }: { data: ApiResponse }) => {
       <div className="glass-card p-5">
         <SectionTitle icon={<Rocket className="w-4 h-4" />}>Go-to-Market</SectionTitle>
         <div className="grid sm:grid-cols-3 gap-4">
-          <div className="p-3 rounded-lg bg-slate-800/50 border border-slate-700/40">
-            <p className="text-xs text-slate-500 uppercase tracking-wider mb-1.5 font-medium">Primary Channel</p>
+          <Panel>
+            <FieldLabel className="mb-1.5">Primary Channel</FieldLabel>
             <p className="text-sm text-slate-200 font-semibold">{report.go_to_market.primary_channel}</p>
-          </div>
-          <div className="p-3 rounded-lg bg-slate-800/50 border border-slate-700/40">
-            <p className="text-xs text-slate-500 uppercase tracking-wider mb-1.5 font-medium">Target Segments</p>
+          </Panel>
+          <Panel>
+            <FieldLabel className="mb-1.5">Target Segments</FieldLabel>
             {report.go_to_market.customer_segments.map((s, i) => (
               <p key={i} className="text-xs text-slate-300 flex items-center gap-1.5 mt-1">
                 <Users className="w-3 h-3 text-brand-400 shrink-0" />{s}
               </p>
             ))}
-          </div>
-          <div className="p-3 rounded-lg bg-slate-800/50 border border-slate-700/40">
-            <p className="text-xs text-slate-500 uppercase tracking-wider mb-1.5 font-medium">Land & Expand</p>
+          </Panel>
+          <Panel>
+            <FieldLabel className="mb-1.5">Land & Expand</FieldLabel>
             <p className="text-sm text-slate-300">{report.go_to_market.land_and_expand}</p>
-          </div>
+          </Panel>
         </div>
       </div>
 
@@ -653,7 +511,7 @@ const MyReportsTab = ({ reports, onLoadReport }: { reports: ApiResponse[]; onLoa
               <div className="flex items-center gap-2">
                 <VerdictBadge verdict={r.report.investment_recommendation.verdict} />
                 <span className="text-xs text-slate-500">
-                  {new Date(r.created_at).toLocaleDateString()}
+                  {formatDate(r.created_at)}
                 </span>
               </div>
               <p className="text-sm font-semibold text-slate-200 truncate group-hover:text-brand-300">
@@ -677,28 +535,17 @@ const SettingsTab = ({
 
   useEffect(() => {
     const controller = new AbortController()
-    const target = `${apiUrl || 'http://localhost:8000'}/health`
 
-    fetch(target, { signal: controller.signal })
-      .then(async res => {
-        if (res.ok) {
-          setHealthStatus('ok')
-          setHealthDetail(null)
-          return
-        }
-        const body = await res.json().catch(() => null) as { status?: string; db_reachable?: boolean } | null
-        setHealthStatus('error')
-        setHealthDetail(
-          body?.db_reachable === false
-            ? `Backend reachable but its database is unavailable (HTTP ${res.status}).`
-            : `Backend responded with HTTP ${res.status}.`
-        )
+    checkHealth(controller.signal)
+      .then(({ ok, detail }) => {
+        setHealthStatus(ok ? 'ok' : 'error')
+        setHealthDetail(detail)
       })
       .catch((err: unknown) => {
         if (err instanceof Error && err.name === 'AbortError') return
-        console.error(`Health check against ${target} failed`, err)
+        console.error('Health check failed unexpectedly', err)
         setHealthStatus('error')
-        setHealthDetail(err instanceof Error ? err.message : 'Backend unreachable.')
+        setHealthDetail('Backend unreachable.')
       })
 
     return () => controller.abort()
@@ -714,7 +561,7 @@ const SettingsTab = ({
         <div className="flex items-center justify-between p-3 rounded-lg bg-slate-800/60 border border-slate-700/50">
           <div>
             <p className="text-xs text-slate-400">Endpoint URL</p>
-            <p className="text-sm font-mono text-slate-200 mt-0.5">{apiUrl || 'http://localhost:8000'}</p>
+            <p className="text-sm font-mono text-slate-200 mt-0.5">{apiUrl}</p>
           </div>
           <span className={clsx('px-2.5 py-1 rounded-full text-xs font-bold uppercase', {
             'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30': healthStatus === 'ok',
@@ -960,6 +807,8 @@ const Sidebar = ({
 }
 
 // ── Main Application Component ─────────────────────────────
+const SAVED_REPORTS_KEY = 'vc_saved_reports'
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>('dashboard')
   const [niche, setNiche]         = useState('')
@@ -971,41 +820,28 @@ export default function App() {
 
   // Local storage for saved reports history
   const [savedReports, setSavedReports] = useState<ApiResponse[]>(() => {
-    try {
-      const saved = localStorage.getItem('vc_saved_reports')
-      if (!saved) return []
-      const parsed: unknown = JSON.parse(saved)
-      if (!Array.isArray(parsed)) {
-        console.warn('Discarding saved reports: stored value is not an array')
-        return []
-      }
-      const valid = parsed.filter(isApiResponse)
-      if (valid.length !== parsed.length) {
-        console.warn(`Discarded ${parsed.length - valid.length} malformed saved report(s) from localStorage`)
-      }
-      return valid
-    } catch (err) {
-      console.error('Could not read saved reports from localStorage', err)
+    const stored = readJSON<unknown>(SAVED_REPORTS_KEY, [])
+    if (!Array.isArray(stored)) {
+      console.warn('Discarding saved reports: stored value is not an array')
       return []
     }
+    const valid = stored.filter(isApiResponse)
+    if (valid.length !== stored.length) {
+      console.warn(`Discarded ${stored.length - valid.length} malformed saved report(s) from localStorage`)
+    }
+    return valid
   })
+  const [storageWarning, setStorageWarning] = useState<string | null>(null)
 
   const canvasRef = useRef<HTMLDivElement>(null)
 
-  const [storageWarning, setStorageWarning] = useState<string | null>(null)
-
   // Save reports to localStorage whenever updated
   useEffect(() => {
-    try {
-      localStorage.setItem('vc_saved_reports', JSON.stringify(savedReports))
-      setStorageWarning(null)
-    } catch (err) {
-      console.error('Could not persist saved reports to localStorage', err)
-      setStorageWarning(
-        'Report history could not be saved in this browser (storage full or unavailable). '
-        + 'Reports will be lost when you reload.'
-      )
-    }
+    const saved = writeJSON(SAVED_REPORTS_KEY, savedReports)
+    setStorageWarning(saved ? null : (
+      'Report history could not be saved in this browser (storage full or unavailable). '
+      + 'Reports will be lost when you reload.'
+    ))
   }, [savedReports])
 
   // Select a sample preset
@@ -1023,7 +859,7 @@ export default function App() {
     setError(null)
 
     try {
-      const response = await fetch(`${API_URL || 'http://localhost:8000'}/api/generate-thesis`, {
+      const response = await fetch(apiUrl('/api/generate-thesis'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ niche: niche.trim(), skills: skills.trim(), mock: mockMode }),
@@ -1073,7 +909,7 @@ export default function App() {
         if (err.name === 'TimeoutError') {
           setError('Request timed out. The AI is taking longer than expected — please retry.')
         } else if (err.name === 'TypeError') {
-          setError(`Could not reach the backend at ${API_URL || 'http://localhost:8000'}. Check that it is running.`)
+          setError(`Could not reach the backend at ${API_BASE_URL}. Check that it is running.`)
         } else {
           setError(err.message)
         }
@@ -1166,7 +1002,7 @@ export default function App() {
             <SettingsTab
               mockMode={mockMode}
               onToggleMock={setMockMode}
-              apiUrl={API_URL}
+              apiUrl={API_BASE_URL}
             />
           )}
 
